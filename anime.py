@@ -29,6 +29,12 @@ VIDEO_FPS = 10
 MAX_SECONDS = 15
 SKIN_FIX = 0.8     # כמה להחזיר את צבע העור המקורי (Ghibli מבהיר עור)
 STATS_SMOOTH = 0.2  # בסרטון: צבע העור מתעדכן לאט בין פריימים (בלי הבהובים)
+FACE_CROP = 1.8    # הפנים נחתכות ומומרות בנפרד: גודל החיתוך ביחס לפנים (המודלים אומנו על פנים מקרוב)
+FACE_SIZE = 512    # גודל ההמרה של הפנים (בסרטון: VIDEO_FACE_SIZE)
+VIDEO_FACE_SIZE = 384
+MIN_FACE = 40      # פנים קטנות מזה - לא חותכים (אין מספיק פרטים)
+MAX_FACES = 3
+BOX_SMOOTH = 0.5   # בסרטון: מיקום החיתוך מוחלק בין פריימים
 
 
 class Cancelled(Exception):
@@ -80,13 +86,54 @@ class Anime:
         y = s.run(None, {s.get_inputs()[0].name: x})[0][0]
         return Image.fromarray(((y + 1.0) * 127.5).clip(0, 255).astype(np.uint8))
 
-    def stylize(self, img: Image.Image, style: str, short: int = PHOTO_SIZE, state: dict | None = None) -> Image.Image:
-        """תמונה -> אנימה. state: בסרטון, שומר את צבע העור בין פריימים (להחלקה)."""
+    def stylize(self, img: Image.Image, style: str, short: int = PHOTO_SIZE, state: dict | None = None,
+                face_size: int = FACE_SIZE) -> Image.Image:
+        """תמונה -> אנימה. state: בסרטון, שומר מידע בין פריימים (להחלקה)."""
         img = _resize(img.convert("RGB"), short)
         out = self._run(style, img)
         if STYLES[style][2] and SKIN_FIX > 0:
-            out = self._skin_fix(np.asarray(img), out, state)
-        return out
+            out = self._skin_fix(np.asarray(img), out, None if state is None else state.setdefault("bg", {}))
+        return self._faces(img, out, style, state, face_size)
+
+    def _faces(self, img: Image.Image, out: Image.Image, style: str, state: dict | None, face_size: int) -> Image.Image:
+        """ממיר כל פנים בנפרד (חיתוך מקרוב, כמו שהמודל אומן) ומדביק חזרה באליפסה רכה."""
+        arr = np.asarray(img)
+        if self._detect(arr) is None:
+            return out
+        faces = [f for f in self._det.detect(arr) if f[0][2] - f[0][0] >= MIN_FACE][:MAX_FACES]
+        res = np.asarray(out, np.float32).copy()
+        W, H = img.size
+        for i, (bbox, _, _) in enumerate(faces):
+            side = max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * FACE_CROP
+            cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2 - side * 0.05
+            box = np.array([cx, cy, side])
+            if state is not None:  # בסרטון: מחליקים את מיקום החיתוך (רק לפנים הראשונות)
+                prev = state.get("box") if i == 0 else None
+                if prev is not None and abs(prev[0] - cx) < side * 0.3 and abs(prev[1] - cy) < side * 0.3:
+                    box = BOX_SMOOTH * box + (1 - BOX_SMOOTH) * prev
+                if i == 0:
+                    state["box"] = box
+            cx, cy, side = box
+            side = min(side, W, H)  # החיתוך חייב להיכנס בתמונה
+            x0 = int(round(min(max(cx - side / 2, 0), W - side)))
+            y0 = int(round(min(max(cy - side / 2, 0), H - side)))
+            n = int(round(side))
+            crop = img.crop((x0, y0, x0 + n, y0 + n)).resize((face_size, face_size), Image.LANCZOS)
+            sty = self._run(style, crop)
+            if STYLES[style][2] and SKIN_FIX > 0:
+                sty = self._skin_fix(np.asarray(crop), sty, None)
+            sty = np.asarray(sty.resize((n, n), Image.LANCZOS), np.float32)
+            bg = res[y0:y0 + n, x0:x0 + n]
+            # מסכה: אליפסה רכה (בלי "ריבוע" סביב הראש)
+            yy, xx = np.mgrid[:n, :n]
+            r = np.sqrt(((xx - n / 2) / (n * 0.46)) ** 2 + ((yy - n / 2) / (n * 0.5)) ** 2)
+            mask = np.clip((1.0 - r) / 0.25, 0, 1)[..., None]
+            # מתאימים את הגוון של הפנים המומרות לרקע סביבן, כדי שהמעבר לא יבלוט
+            ring = ((r > 0.75) & (r < 1.0))
+            if ring.sum() > 50:
+                sty = sty + (bg[ring].mean(0) - sty[ring].mean(0)) * 0.7
+            res[y0:y0 + n, x0:x0 + n] = mask * sty + (1 - mask) * bg
+        return Image.fromarray(res.clip(0, 255).astype(np.uint8))
 
     def _skin_fix(self, orig: np.ndarray, out: Image.Image, state: dict | None) -> Image.Image:
         """מחזיר לעור את הגוון המקורי - רק בפיקסלים שנראים כמו עור (הרקע לא משתנה)."""
@@ -153,7 +200,7 @@ class Anime:
                 if len(raw) < w * h * 3:
                     break
                 frame = Image.frombytes("RGB", (w, h), raw)
-                encoder.stdin.write(np.asarray(self.stylize(frame, style, VIDEO_SIZE, state)).tobytes())
+                encoder.stdin.write(np.asarray(self.stylize(frame, style, VIDEO_SIZE, state, VIDEO_FACE_SIZE)).tobytes())
                 done += 1
                 if progress:
                     progress(done, total)
