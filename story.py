@@ -12,7 +12,7 @@ FPS = 25
 SECONDS = 5               # כמה זמן כל תמונה
 FADE = 0.5                # מעבר בין תמונות (שניות)
 MAX_PHOTOS = 20
-ZOOM_SRC = 1.25           # התמונה מוכנה גדולה יותר, כדי שהזום יהיה חלק
+ZOOM_SRC = 1.25           # התמונה מוכנה גדולה יותר, כדי שהזום לא יאבד חדות
 FONT = Path(__file__).parent / "fonts" / "Rubik.ttf"
 FONT_SIZE = 46
 MAX_LINES = 4
@@ -108,6 +108,22 @@ def slide(data: bytes) -> Image.Image:
 
 
 # ---------- הסרטון ----------
+# כל פריים מצויר כאן ב-Python: הזום זז בשברי פיקסל, אז התנועה חלקה (ה-zoompan של ffmpeg קופץ בפיקסלים שלמים
+# וזה נראה כמו רעידות). ffmpeg רק מקודד את הפריימים ומוסיף מוזיקה.
+
+ZOOM = 0.08  # כמה זום לאורך כל תמונה (8%)
+
+
+def _frame(src: Image.Image, t: float, zoom_in: bool) -> Image.Image:
+    """פריים אחד של "זום איטי": t בין 0 ל-1 לאורך התמונה."""
+    t = t * t * (3 - 2 * t)  # התחלה וסוף רכים
+    z = 1 + ZOOM * (t if zoom_in else 1 - t)
+    sw, sh = src.size
+    cw, ch = sw / ZOOM_SRC / z * ZOOM_SRC, sh / ZOOM_SRC / z * ZOOM_SRC  # גודל האזור שרואים (בפיקסלי המקור)
+    x0, y0 = (sw - cw) / 2, (sh - ch) / 2
+    # מיפוי אפיני מפריים היעד (W x H) לאזור במקור - עם שברי פיקסל
+    return src.transform((W, H), Image.AFFINE, (cw / W, 0, x0, 0, ch / H, y0), resample=Image.BILINEAR)
+
 
 def make_story(items: list[tuple[bytes, str]], out: Path, workdir: Path, music: Path | None = None,
                seconds: float = SECONDS, progress=None, cancel=None) -> float:
@@ -116,53 +132,55 @@ def make_story(items: list[tuple[bytes, str]], out: Path, workdir: Path, music: 
         raise ValueError("no photos")
     items = items[:MAX_PHOTOS]
     n = len(items)
-    frames = int(seconds * FPS)
-    total = n * seconds - (n - 1) * FADE
+    per = int(round(seconds * FPS))        # פריימים לכל תמונה
+    fade = int(round(FADE * FPS))          # פריימים של מעבר
+    total_frames = n * per - (n - 1) * fade
+    total = total_frames / FPS
 
-    args = ["ffmpeg", "-v", "error", "-y"]
-    for i, (data, text) in enumerate(items):
-        slide(data).save(workdir / f"slide{i}.jpg", quality=92)
-        caption_overlay(text).save(workdir / f"cap{i}.png")
-        args += ["-i", str(workdir / f"slide{i}.jpg"),
-                 "-loop", "1", "-framerate", str(FPS), "-t", str(seconds), "-i", str(workdir / f"cap{i}.png")]
+    srcs = [slide(data) for data, _ in items]
+    caps = [caption_overlay(text) for _, text in items]
+
+    def render(i: int, k: int) -> Image.Image:
+        """פריים k (0..per-1) של תמונה i, עם הכיתוב שלה."""
+        frame = _frame(srcs[i], k / max(per - 1, 1), zoom_in=(i % 2 == 0)).convert("RGBA")
+        frame.alpha_composite(caps[i])
+        return frame.convert("RGB")
+
+    args = ["ffmpeg", "-v", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
     if music:
         args += ["-stream_loop", "-1", "-i", str(music)]
-
-    parts = []
-    for i in range(n):
-        zoom_in = i % 2 == 0  # מתחלפים: זום פנימה / החוצה
-        z = "min(1+0.0008*on,1.1)" if zoom_in else "max(1.1-0.0008*on,1)"
-        parts.append(
-            f"[{2 * i}:v]zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
-            f"setsar=1[z{i}];"
-            f"[z{i}][{2 * i + 1}:v]overlay=0:0,format=yuv420p,trim=duration={seconds},setpts=PTS-STARTPTS[v{i}]")
-    last = "v0"
-    for i in range(1, n):
-        parts.append(f"[{last}][v{i}]xfade=transition=fade:duration={FADE}:offset={i * (seconds - FADE):.3f}[x{i}]")
-        last = f"x{i}"
-    parts.append(f"[{last}]fade=t=in:st=0:d=0.4,fade=t=out:st={max(total - 0.6, 0):.3f}:d=0.6[vout]")
+    vf = f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(total - 0.6, 0):.3f}:d=0.6"
+    args += ["-vf", vf, "-map", "0:v"]
     if music:
-        parts.append(f"[{2 * n}:a]atrim=duration={total:.3f},afade=t=out:st={max(total - 1.5, 0):.3f}:d=1.5[aout]")
-    args += ["-filter_complex", ";".join(parts), "-map", "[vout]"]
-    if music:
-        args += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k"]
-    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", str(FPS),
-             "-t", f"{total:.3f}", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(out)]
+        args += ["-map", "1:a", "-af", f"atrim=duration={total:.3f},afade=t=out:st={max(total - 1.5, 0):.3f}:d=1.5",
+                 "-c:a", "aac", "-b:a", "128k"]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+             "-t", f"{total:.3f}", "-movflags", "+faststart", str(out)]
 
     try:
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except FileNotFoundError:
         raise RuntimeError("ffmpeg is not installed (pkg install ffmpeg)") from None
+    done = 0
     try:
-        for line in proc.stdout:  # ffmpeg מדווח כמה זמן מהסרטון כבר נוצר
-            if cancel is not None and cancel.is_set():
-                raise Cancelled()
-            if line.startswith("out_time_us=") and progress:
-                try:
-                    progress(min(int(line.split("=")[1]) / 1e6 / total, 1.0))
-                except ValueError:
-                    pass
-        err = proc.stderr.read()
+        for i in range(n):
+            start = fade if i > 0 else 0  # הפריימים הראשונים כבר צוירו בתוך המעבר מהתמונה הקודמת
+            end = per - fade if i < n - 1 else per
+            for k in range(start, per):
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                if k < end:
+                    frame = render(i, k)
+                else:  # מעבר רך: מערבבים עם תחילת התמונה הבאה
+                    a = (k - end + 1) / (fade + 1)
+                    frame = Image.blend(render(i, k), render(i + 1, k - end), a)
+                proc.stdin.write(frame.tobytes())
+                done += 1
+                if progress and done % 10 == 0:
+                    progress(done / total_frames)
+        proc.stdin.close()
+        err = proc.stderr.read().decode(errors="replace")
         if proc.wait() != 0:
             raise RuntimeError(f"ffmpeg failed: {err[-400:]}")
     except BaseException:
