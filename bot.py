@@ -52,6 +52,7 @@ MAX_CLAIM_TRIES = 5  # אחרי 5 קודים שגויים - נוצר קוד חד
 
 # המודלים נטענים פעם אחת, בפעם הראשונה שמישהו מבקש החלפה
 _swapper = None
+_anime = None  # הפיכה לאנימה - נטען רק כשצריך
 _swap_lock = asyncio.Lock()
 _active_cancels: set = set()  # עיבודי סרטון שרצים עכשיו - כדי לעצור אותם כשהבוט נסגר
 
@@ -138,7 +139,7 @@ BACK_HOME_KB = InlineKeyboardMarkup([[btn("🏠 תפריט ראשי", "home")]])
 def home_keyboard(context) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
-        [btn("🎨 יצירה עם AI", "go:ai")],
+        [btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
         [btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
          btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
         [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
@@ -182,6 +183,9 @@ def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
 
 HELP_TEXT = (
     "❓ איך משתמשים:\n\n"
+    "🌸 הפוך לאנימה:\n"
+    "1. לוחצים 'הפוך לאנימה' ובוחרים סגנון\n"
+    "2. שולחים תמונה או סרטון\n\n"
     "🎨 יצירה עם AI:\n"
     "1. לוחצים 'יצירה עם AI'\n"
     "2. שולחים תמונה של הפנים\n"
@@ -540,6 +544,18 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "home":
         await show_home(update, context, edit=True)
+    elif data == "go:anime":
+        await show_anime_styles(update, context)
+    elif data.startswith("anime:"):
+        import anime  # noqa: E402
+        style = data[6:]
+        if style in anime.STYLES:
+            context.user_data.clear()
+            _drop_video_job(context)
+            context.user_data.update(step="anime", style=style)
+            await update.effective_chat.send_message(
+                f"🌸 {anime.STYLES[style][0]}\n\nשלח עכשיו תמונה או סרטון (סרטון: עד 20MB, נחתך ל-15 שניות).",
+                reply_markup=CANCEL_KB)
     elif data == "ai:again":
         # עוד יצירה עם אותן פנים - ישר לשלב התיאור
         last = context.chat_data.get("last_source")
@@ -598,6 +614,10 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if step == "aiprompt":
         await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
+        return
+
+    if step == "anime":
+        await anime_photo(update, context)
         return
 
     if step == "video":
@@ -740,6 +760,135 @@ async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+# ---------- הפיכה לאנימה ----------
+
+def _load_anime():
+    global _anime
+    if _anime is None:
+        import anime
+        _anime = anime.Anime()
+    return _anime
+
+
+def anime_result_kb(style: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[btn("🔁 עוד אחד", f"anime:{style}"), btn("🌸 סגנון אחר", "go:anime")],
+                                 [btn("🏠 תפריט ראשי", "home")]])
+
+
+async def show_anime_styles(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import anime
+    context.user_data.clear()
+    rows = [[btn(label, f"anime:{key}")] for key, (label, _, _) in anime.STYLES.items()]
+    await update.effective_chat.send_message(
+        "🌸 הפוך לאנימה - בחר סגנון:\n(הכל רץ כאן בטלפון)",
+        reply_markup=InlineKeyboardMarkup(rows + [[btn("❌ ביטול", "cancel")]]))
+
+
+def _anime_missing_text(name: str) -> str:
+    return (f"❌ מודל האנימה חסר ({name}). ב-Termux, פקודה אחת בכל פעם:\n"
+            "./stop.sh\npython download_models.py\n./run.sh --background")
+
+
+async def anime_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.message
+    style = context.user_data["style"]
+    data = await _download(update)
+    status = await msg.reply_text("🌸 הופך לאנימה...")
+    await msg.chat.send_action("upload_photo")
+    try:
+        async with _swap_lock:  # אחד בכל פעם, כדי לא להעמיס על הטלפון
+            conv = await asyncio.to_thread(_load_anime)
+            result = await asyncio.to_thread(conv.photo, data, style)
+    except FileNotFoundError as e:
+        await status.edit_text(_anime_missing_text(str(e)), reply_markup=BACK_HOME_KB)
+        return
+    except Exception:
+        log.exception("המרה לאנימה נכשלה")
+        await status.edit_text("❌ משהו השתבש. נסה תמונה אחרת.", reply_markup=anime_result_kb(style))
+        return
+    await status.delete()
+    await msg.reply_photo(result, caption="🌸 הנה!", reply_markup=anime_result_kb(style))
+
+
+async def anime_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.message
+    style = context.user_data["style"]
+    media = msg.video or msg.video_note or msg.animation or msg.document
+    if media.file_size and media.file_size > TG_DOWNLOAD_LIMIT:
+        await msg.reply_text(f"😕 הסרטון גדול מדי ({media.file_size / 1024 / 1024:.0f}MB). "
+                             "טלגרם מאפשר לבוט לקבל עד 20MB. שלח סרטון קצר יותר.", reply_markup=CANCEL_KB)
+        return
+    import anime
+
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
+    _active_cancels.add(cancel)
+    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))  # אותה קידומת - מתנקה אוטומטית בהפעלה
+    in_path, out_path = workdir / "in.mp4", workdir / "out.mp4"
+    status = await msg.reply_text("📥 מוריד את הסרטון...", reply_markup=STOP_KB)
+    try:
+        await (await media.get_file()).download_to_drive(in_path)
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            conv = await asyncio.to_thread(_load_anime)
+            loop = asyncio.get_running_loop()
+            started, last = time.monotonic(), [0.0, -1]
+            pending = []
+
+            def progress(done: int, total: int) -> None:
+                now = time.monotonic()
+                pct = min(99, done * 100 // total)
+                if cancel.is_set() or now - last[0] < 5 or pct == last[1]:
+                    return
+                last[0], last[1] = now, pct
+                left = (now - started) / done * max(0, total - done)
+                text = f"🌸 הופך לאנימה... {pct}%\n({done}/{total} פריימים, נשארו בערך {left / 60:.0f} דק')"
+                pending.append(asyncio.run_coroutine_threadsafe(status.edit_text(text, reply_markup=STOP_KB), loop))
+
+            try:
+                info = await asyncio.to_thread(conv.video, in_path, out_path, style, progress, cancel)
+            except Exception:
+                await _flush(pending)
+                raise
+            except BaseException:
+                cancel.set()
+                for f in pending:
+                    f.cancel()
+                raise
+            await _flush(pending)
+        if out_path.stat().st_size > TG_UPLOAD_LIMIT:
+            await status.edit_text("😕 הסרטון שיצא גדול מ-50MB. נסה סרטון קצר יותר.",
+                                   reply_markup=anime_result_kb(style))
+            return
+        await status.edit_text("📤 שולח...")
+        caption = f"🌸 הנה! ({info['frames']} פריימים, {info['seconds'] / 60:.1f} דק')"
+        if info["trimmed"]:
+            caption += f"\n✂️ הסרטון נחתך ל-{anime.MAX_SECONDS} השניות הראשונות."
+        with out_path.open("rb") as f:
+            await msg.reply_video(f, caption=caption, supports_streaming=True, read_timeout=300,
+                                  write_timeout=300, reply_markup=anime_result_kb(style))
+        await status.delete()
+    except FileNotFoundError as e:
+        await status.edit_text(_anime_missing_text(str(e)), reply_markup=BACK_HOME_KB)
+    except Exception as e:
+        name = type(e).__name__
+        if name in ("Cancelled", "_Stopped"):
+            await status.edit_text("⛔ נעצר.", reply_markup=anime_result_kb(style))
+        elif name == "FfmpegMissing":
+            await status.edit_text("❌ חסר ffmpeg. ב-Termux: pkg install ffmpeg", reply_markup=BACK_HOME_KB)
+        else:
+            log.exception("המרת סרטון לאנימה נכשלה")
+            await status.edit_text("❌ משהו השתבש בעיבוד הסרטון. נסה שוב.", reply_markup=anime_result_kb(style))
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 # ---------- קבלת סרטונים ----------
 
 def _glasses_line(job: dict) -> str:
@@ -760,6 +909,9 @@ def _drop_video_job(context) -> None:
 async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """קיבלנו סרטון: מורידים, ושולחים תצוגה מקדימה של פריים אחד לפני העיבוד המלא."""
     msg = update.message
+    if context.user_data.get("step") == "anime":
+        await anime_video(update, context)
+        return
     if context.user_data.get("step") != "video":
         await msg.reply_text("כדי להחליף פנים בסרטון, בחר קודם מה לעשות:", reply_markup=home_keyboard(context))
         return
@@ -960,6 +1112,7 @@ COMMANDS = [
     BotCommand("swap", "החלפת פנים בתמונה"),
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
     BotCommand("ai", "יצירת תמונה עם AI"),
+    BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
     BotCommand("enhance", "בחירת חידוד פנים"),
     BotCommand("color", "העברת צבע עור (0-100)"),
     BotCommand("videomode", "מצב סרטונים: מהיר/איכותי"),
@@ -1034,6 +1187,7 @@ def main() -> None:
     app.add_handler(CommandHandler("swap", swap_cmd))
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
     app.add_handler(CommandHandler("ai", ai_cmd))
+    app.add_handler(CommandHandler("anime", show_anime_styles))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CommandHandler("enhance", enhance_cmd))
     app.add_handler(CommandHandler("color", color_cmd))
