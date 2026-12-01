@@ -439,6 +439,10 @@ async def _accept_source(update: Update, context: ContextTypes.DEFAULT_TYPE, sou
     elif context.user_data.get("step") == "aisource":
         context.user_data["step"] = "aiprompt"
         text = AI_PROMPT_TEXT
+    elif context.user_data.get("step") == "story_face":
+        context.user_data["step"] = "story"
+        await update.effective_chat.send_message(STORY_PHOTOS_TEXT, reply_markup=STORY_KB)
+        return
     else:
         context.user_data["step"] = "video"
         text = "✅ קיבלתי.\n\n2️⃣ עכשיו שלח את הסרטון - אליו אעביר את הפנים (עד 20MB)."
@@ -537,7 +541,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "src:last":
         last = context.chat_data.get("last_source")
-        if not last or context.user_data.get("step") not in ("source", "vsource", "aisource"):
+        if not last or context.user_data.get("step") not in ("source", "vsource", "aisource", "story_face"):
             await query.answer("פג תוקף - התחל מחדש מהתפריט")
             return
         await query.answer("🙂 משתמש בפנים הקודמות")
@@ -620,7 +624,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     step = context.user_data.get("step")
 
-    if step in ("source", "vsource", "aisource"):
+    if step in ("source", "vsource", "aisource", "story_face"):
         await _accept_source(update, context, await _download(update))
         return
 
@@ -801,9 +805,31 @@ def _story_summary(context) -> str:
 
 
 async def story_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    import story
     context.user_data.clear()
     _drop_video_job(context)
+    await update.effective_chat.send_message(
+        "📖 סיפור בסרטון - בחר סוג:",
+        reply_markup=InlineKeyboardMarkup([[btn("📖 סיפור רגיל", "story:type:plain")],
+                                           [btn("🔄 סיפור עם החלפת פנים", "story:type:face")],
+                                           [btn("❌ ביטול", "cancel")]]))
+
+
+async def _story_begin(update: Update, context: ContextTypes.DEFAULT_TYPE, face: bool) -> None:
+    import story
+    context.user_data.clear()
+    if face:  # קודם תמונת הפנים, אחר כך תמונות הסיפור
+        context.user_data.update(step="story_face", story=[])
+        text = ("🔄 סיפור עם החלפת פנים\n\n1️⃣ שלח עכשיו תמונה של הפנים - "
+                "אותן אשים בכל תמונות הסיפור (רק הפנים הגדולות בכל תמונה).")
+        last = context.chat_data.get("last_source")
+        if last:
+            await update.effective_chat.send_photo(
+                last, caption=f"{text}\n\n🙂 או להשתמש בפנים מהפעם הקודמת:\n\n{CONSENT}",
+                reply_markup=InlineKeyboardMarkup([[btn("🙂 להשתמש בפנים האלה", "src:last")],
+                                                   [btn("❌ ביטול", "cancel")]]))
+        else:
+            await update.effective_chat.send_message(f"{text}\n\n{CONSENT}", reply_markup=CANCEL_KB)
+        return
     context.user_data.update(step="story", story=[])
     await update.effective_chat.send_message(
         "📖 סיפור בסרטון\n\n"
@@ -812,6 +838,11 @@ async def story_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "• שלח את השורה בהודעה מיד אחרי התמונה.\n\n"
         "כל תמונה תופיע {} שניות, בסרטון אנכי. כשתסיים - לחץ 'סיימתי'.".format(story.MAX_PHOTOS, story.SECONDS),
         reply_markup=CANCEL_KB)
+
+
+STORY_PHOTOS_TEXT = ("✅ קיבלתי את הפנים.\n\n2️⃣ עכשיו שלח את תמונות הסיפור, אחת אחרי השנייה. לכל תמונה:\n"
+                     "• כתוב את השורה בכיתוב של התמונה, או\n"
+                     "• שלח את השורה בהודעה מיד אחרי התמונה.\n\nכשתסיים - לחץ 'סיימתי'.")
 
 
 async def story_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -846,6 +877,9 @@ async def story_caption(update: Update, context: ContextTypes.DEFAULT_TYPE, text
 async def story_button(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str) -> None:
     query = update.callback_query
     chat = update.effective_chat
+    if action.startswith("type:"):
+        await _story_begin(update, context, face=action == "type:face")
+        return
     step = context.user_data.get("step")
     if step not in ("story", "story_music"):
         await chat.send_message("⏳ פג תוקף. להתחלה מחדש:", reply_markup=STORY_RESULT_KB)
@@ -892,7 +926,11 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
     import story
     chat = update.effective_chat
     items = [(it["data"], it["caption"]) for it in _story_items(context)]
+    face = context.user_data.get("source")  # סיפור עם החלפת פנים
     context.user_data.clear()
+    enhance = None if _enhance(context) == "off" else _enhance(context)
+    color = _color(context) / 100
+    remove_glasses = True if _glasses(context) == "always" else None
     workdir = workdir or Path(tempfile.mkdtemp(prefix="swapvideo_"))  # מתנקה אוטומטית בהפעלה
     out = workdir / "story.mp4"
     cancel = threading.Event()
@@ -905,6 +943,23 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
         async with _swap_lock:
             if cancel.is_set():
                 raise _Stopped()
+            swapped = 0
+            if face:  # שלב 1: החלפת הפנים בכל תמונה
+                await status.edit_text("🔄 טוען מודלים...", reply_markup=STOP_KB)
+                swapper = await asyncio.to_thread(_load_swapper)
+                src = await asyncio.to_thread(swapper.prepare_source, face)
+                new_items = []
+                for i, (data, caption) in enumerate(items, 1):
+                    if cancel.is_set():
+                        raise _Stopped()
+                    await status.edit_text(f"🔄 מחליף פנים... תמונה {i}/{len(items)}", reply_markup=STOP_KB)
+                    result = await asyncio.to_thread(swapper.swap_prepared, src, data, enhance, color, remove_glasses)
+                    swapped += result is not None
+                    new_items.append((result or data, caption))  # בלי פנים - התמונה נשארת כמו שהיא
+                items = new_items
+                if cancel.is_set():
+                    raise _Stopped()
+                await status.edit_text("🎬 יוצר את הסרטון...", reply_markup=STOP_KB)
             loop = asyncio.get_running_loop()
             last, pending = [0.0, -1], []
 
@@ -933,13 +988,24 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
             return
         await status.edit_text("📤 שולח...")
         with out.open("rb") as f:
-            await chat.send_video(f, caption=f"📖 הנה הסיפור! ({len(items)} תמונות, {total:.0f} שניות)",
+            caption = f"📖 הנה הסיפור! ({len(items)} תמונות, {total:.0f} שניות)"
+            if face:
+                caption += f"\n🔄 הוחלפו פנים ב-{swapped} מתוך {len(items)} תמונות"
+                if swapped < len(items):
+                    caption += " (בשאר לא נמצאו פנים)"
+            await chat.send_video(f, caption=caption,
                                   supports_streaming=True, read_timeout=300, write_timeout=300,
                                   reply_markup=STORY_RESULT_KB)
         await status.delete()
     except Exception as e:
         if type(e).__name__ in ("Cancelled", "_Stopped"):
             await status.edit_text("⛔ נעצר.", reply_markup=STORY_RESULT_KB)
+        elif type(e).__name__ == "NoFaceError":
+            await status.edit_text("😕 לא מצאתי פנים בתמונת הפנים ששלחת. נסה שוב עם תמונה אחרת.",
+                                   reply_markup=STORY_RESULT_KB)
+        elif isinstance(e, FileNotFoundError):
+            await status.edit_text(f"❌ חסרים קבצי המודלים: {e}\n\nב-Termux הרץ: python download_models.py",
+                                   reply_markup=BACK_HOME_KB)
         else:
             log.exception("יצירת סיפור נכשלה")
             hint = " (אולי קובץ השמע לא נתמך)" if music else ""

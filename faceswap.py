@@ -396,6 +396,21 @@ class FaceSwapper:
                 result = _color_transfer(result, kps, src.stats, color, res_stats)
         return result, mid_faces
 
+    def swap_prepared(self, src: "Source", target: bytes, enhance: str | None = "gpen", color: float = 0.6,
+                      remove_glasses: bool | None = None) -> bytes | None:
+        """כמו swap_faces, אבל עם פנים מקור שהוכנו מראש (prepare_source), ורק לפנים הגדולות.
+
+        מחזיר JPEG, או None אם אין פנים בתמונה (ואז משאירים אותה כמו שהיא).
+        """
+        tgt_img = _open(target)
+        faces = self.detect(np.asarray(tgt_img))
+        if not faces:
+            return None
+        result, _ = self.swap_image(src, tgt_img, faces[:1], enhance, color, remove_glasses=remove_glasses)
+        out = BytesIO()
+        Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
+        return out.getvalue()
+
     def swap_faces(self, source: bytes, target: bytes, all_faces: bool = True,
                    enhance: str | None = "gpen", color: float = 0.6,
                    remove_glasses: bool | None = None) -> tuple[bytes, int]:
