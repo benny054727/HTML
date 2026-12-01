@@ -70,27 +70,21 @@ def _out_size(w: int, h: int, short_side: int) -> tuple[int, int]:
     return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
 
-def preview_frame(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, mode: str = "fast",
-                  enhance: str | None = None, color: float = 0.6,
-                  glasses: str = "auto") -> tuple[bytes, float, int, bool]:
-    """מחליף פנים בפריים אחד (הראשון שיש בו פנים) - לתצוגה מקדימה לפני כל הסרטון.
+PICK_LIMIT = 10  # כמה פנים לכל היותר מציעים לבחירה
 
-    glasses: "auto" = בודקים אם יש משקפיים לאורך הסרטון; "always" = תמיד מוחקים.
-    מחזיר (JPEG, כמה שניות לקח הפריים, כמה פריימים יהיו בסרטון, האם למחוק משקפיים).
+
+def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: str = "auto") -> dict:
+    """עובר על הסרטון בפריים אחד לשנייה: מוצא את הפריים הראשון עם פנים, ובודק משקפיים בכמה פריימים.
+
+    מחזיר {"img", "largest", "faces" (משמאל לימין), "remove_glasses", "total"}.
     """
-    import time
-    from io import BytesIO
-
     cfg = MODES[mode]
     info = probe(in_path)
     fps = min(cfg["fps"], info["fps"])
     w, h = _out_size(info["width"], info["height"], cfg["short_side"])
     seconds = min(info["duration"] or MAX_SECONDS, MAX_SECONDS)
     total = max(1, int(round(seconds * fps)))
-    enhance = enhance if cfg["enhance"] else None
 
-    # עוברים על הסרטון בפריים אחד לשנייה: הפריים הראשון עם פנים -> לתצוגה המקדימה,
-    # ובודקים משקפיים בכמה פריימים לאורך הסרטון (אם באחד מהם יש - מוחקים בכל הסרטון)
     decoder = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-t", str(MAX_SECONDS), "-i", str(in_path),
          "-vf", f"fps=1,scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
@@ -108,7 +102,7 @@ def preview_frame(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, mode: 
             if not faces:
                 continue
             if first is None:
-                first = (img, faces[:1])
+                first = (img, faces)
             if remove_glasses or checked >= GLASSES_CHECKS:
                 break
             checked += 1
@@ -119,21 +113,50 @@ def preview_frame(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, mode: 
             decoder.wait()
     if first is None:
         raise NoFaceInVideo()
-
     img, faces = first
+    return {"img": img, "largest": faces[:1], "total": total, "remove_glasses": remove_glasses,
+            "faces": sorted(faces[:PICK_LIMIT], key=lambda f: (f[0][0] + f[0][2]) / 2)}
+
+
+def preview(swapper: fs.FaceSwapper, src: fs.Source, sc: dict, chosen: list | None = None, mode: str = "fast",
+            enhance: str | None = None, color: float = 0.6) -> tuple[bytes, float]:
+    """מחליף פנים בפריים של הסריקה (chosen, או הפנים הגדולות). מחזיר (JPEG, כמה שניות לקח)."""
+    import time
+    from io import BytesIO
+
+    enhance = enhance if MODES[mode]["enhance"] else None
     started = time.monotonic()
-    result, _ = swapper.swap_image(src, img, faces, enhance, color, redetect=False,
-                                   remove_glasses=remove_glasses)
+    result, _ = swapper.swap_image(src, sc["img"], chosen or sc["largest"], enhance, color, redetect=False,
+                                   remove_glasses=sc["remove_glasses"])
     took = time.monotonic() - started
     out = BytesIO()
     Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=92)
-    return out.getvalue(), took, total, remove_glasses
+    return out.getvalue(), took
+
+
+def preview_frame(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, mode: str = "fast",
+                  enhance: str | None = None, color: float = 0.6,
+                  glasses: str = "auto") -> tuple[bytes, float, int, bool]:
+    """סריקה + תצוגה מקדימה של הפנים הגדולות. מחזיר (JPEG, שניות לפריים, מספר פריימים, האם למחוק משקפיים)."""
+    sc = scan(swapper, in_path, mode, glasses)
+    jpg, took = preview(swapper, src, sc, None, mode, enhance, color)
+    return jpg, took, sc["total"], sc["remove_glasses"]
+
+
+def numbered(sc: dict) -> bytes:
+    """פריים הסריקה עם מספר על כל פנים - בשביל כפתורי הבחירה."""
+    from io import BytesIO
+    buf = BytesIO()
+    sc["img"].save(buf, "JPEG", quality=92)
+    return fs.number_faces(buf.getvalue(), sc["faces"])
 
 
 def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path: Path,
                mode: str = "fast", enhance: str | None = None, color: float = 0.6,
-               progress=None, cancel=None, remove_glasses: bool = True) -> dict:
+               progress=None, cancel=None, remove_glasses: bool = True, chosen: list | None = None) -> dict:
     """מחליף את הפנים הגדולות בכל פריים. progress(done, total) נקרא מדי פעם.
+
+    chosen: פנים שנבחרו בפריים הסריקה - במקום "הגדולות", עוקבים אחריהן לאורך הסרטון.
 
     cancel: threading.Event - אם הוא מופעל, העיבוד נעצר (Cancelled) והקובץ החלקי נמחק.
     """
@@ -163,6 +186,9 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
     kps_s = None      # מיקום הפנים אחרי החלקה
     stats_s = None    # צבע העור בתוצאה אחרי החלקה
     missing = 0
+    tracks = None if chosen is None else [
+        {"c": _center(f), "s": f[0][2] - f[0][0], "kps_s": None, "stats": None, "miss": 0, "kps0": f[1]}
+        for f in chosen]
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -172,6 +198,17 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
                 break
             img = Image.frombytes("RGB", (w, h), raw)
             faces = swapper.detect(np.asarray(img))
+            if tracks is not None:  # פנים שנבחרו: מעקב
+                frame = _swap_tracked(swapper, src, img, faces, tracks, enhance, color, remove_glasses)
+                if frame is None:
+                    frame = raw
+                else:
+                    swapped += 1
+                encoder.stdin.write(frame)
+                done += 1
+                if progress:
+                    progress(done, total)
+                continue
             if faces:
                 bbox, kps, score = faces[0]
                 # אם הפנים קפצו רחוק (תנועה מהירה / סצנה חדשה) - לא מחליקים
@@ -223,3 +260,49 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
         raise NoFaceInVideo()
     return {"frames": done, "swapped": swapped, "fps": fps, "size": (w, h),
             "trimmed": info["duration"] > MAX_SECONDS + 0.5}
+
+
+# ---------- מעקב אחרי פנים שנבחרו ----------
+
+def _center(face) -> np.ndarray:
+    b = face[0]
+    return np.array([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
+
+
+def _swap_tracked(swapper, src, img, faces, tracks, enhance, color, remove_glasses) -> bytes | None:
+    """לכל פנים שנבחרו - מוצאים בפריים את הפנים הכי קרובות למקום האחרון שלהן, ומחליפים רק אותן."""
+    used = set()
+    active = []
+    for tr in tracks:
+        radius = tr["s"] * (0.6 + 0.3 * min(tr["miss"], 6))  # כשהן "נעלמות" לרגע - מחפשים רחוק יותר
+        best, best_d = None, radius
+        for i, f in enumerate(faces):
+            d = np.linalg.norm(_center(f) - tr["c"])
+            if i not in used and d < best_d:
+                best, best_d = i, d
+        if best is not None:
+            used.add(best)
+            bbox, kps, _ = faces[best]
+            if tr["kps_s"] is not None:
+                eye_d = np.linalg.norm(kps[1] - kps[0])
+                if np.abs(kps - tr["kps_s"]).max() < eye_d * 0.5:
+                    kps = KPS_SMOOTH * kps + (1 - KPS_SMOOTH) * tr["kps_s"]
+            tr.update(kps_s=kps, c=_center(faces[best]), s=bbox[2] - bbox[0], miss=0)
+        else:
+            tr["miss"] += 1
+            if tr["miss"] > HOLD_FRAMES:
+                tr["kps_s"], tr["stats"] = None, None
+        if tr["kps_s"] is not None:
+            active.append(tr)
+    if not active:
+        return None
+    result, _ = swapper.swap_image(src, img, [(None, tr["kps_s"], 1.0) for tr in active], enhance, 0,
+                                   redetect=False, remove_glasses=remove_glasses)
+    if color > 0:
+        for tr in active:
+            stats = fs._skin_stats(result, tr["kps_s"])
+            if stats is not None:
+                tr["stats"] = stats if tr["stats"] is None else tuple(
+                    STATS_SMOOTH * a + (1 - STATS_SMOOTH) * b for a, b in zip(stats, tr["stats"]))
+                result = fs._color_transfer(result, tr["kps_s"], src.stats, color, tr["stats"])
+    return result.clip(0, 255).astype(np.uint8).tobytes()

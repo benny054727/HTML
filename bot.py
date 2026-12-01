@@ -539,6 +539,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await on_pick(update, context, data[5:])
         return
 
+    if data.startswith("vpick:"):
+        await on_video_pick(update, context, data[6:])
+        return
+
     if data.startswith("vjob:"):
         await on_video_job_button(update, context, data[5:])
         return
@@ -1258,29 +1262,31 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         async with _swap_lock:
             if cancel.is_set():
                 raise _Stopped()
-            await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
+            await status.edit_text("🔍 מחפש פנים בסרטון...", reply_markup=STOP_KB)
             swapper = await asyncio.to_thread(_load_swapper)
             import video  # noqa: E402 - נטען רק כשצריך
 
-            src = await asyncio.to_thread(swapper.prepare_source, job["source"])
-            preview, sec_per_frame, total, job["remove_glasses"] = await asyncio.to_thread(
-                video.preview_frame, swapper, src, job["in_path"], job["mode"], job["enhance"], job["color"],
-                job["glasses"])
+            sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"])
+            job["scan"], job["remove_glasses"] = sc, sc["remove_glasses"]
+            if len(sc["faces"]) > 1:  # כמה אנשים - קודם בוחרים את מי להחליף
+                numbered = await asyncio.to_thread(video.numbered, sc)
+                context.chat_data["video_job"] = job
+                keep = True
+                await status.delete()
+                nums = [btn(str(i), f"vpick:{i}") for i in range(1, len(sc["faces"]) + 1)]
+                rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+                rows.append([btn("👥 כולם", "vpick:all"), btn("❌ ביטול", "vjob:no")])
+                await msg.reply_photo(numbered, caption=f"👥 יש בסרטון {len(sc['faces'])} אנשים. את מי להחליף?",
+                                      reply_markup=InlineKeyboardMarkup(rows))
+                return
+            await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
+            preview_jpg, sec_per_frame = await _make_preview(swapper, job)
         if cancel.is_set():
             raise _Stopped()
-        minutes = max(1, round(sec_per_frame * total * 1.15 / 60))  # +15% לפירוק והרכבה
         context.chat_data["video_job"] = job
         keep = True
         await status.delete()
-        await msg.reply_photo(
-            preview,
-            caption=(f"👀 תצוגה מקדימה - ככה ייראו הפנים בסרטון.\n\n"
-                     f"{_glasses_line(job)}\n"
-                     f"⏱️ עיבוד הסרטון המלא: {total} פריימים, בערך {minutes} דק'.\n"
-                     "להמשיך?"),
-            reply_markup=InlineKeyboardMarkup([[btn("✅ המשך לסרטון המלא", "vjob:go"),
-                                                btn("❌ בטל", "vjob:no")]]),
-        )
+        await _send_preview(update.effective_chat, job, preview_jpg, sec_per_frame)
     except Exception as e:
         await _video_error(status, e)
     finally:
@@ -1289,6 +1295,57 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.chat_data.pop("video_cancel", None)
         if not keep:
             shutil.rmtree(job["workdir"], ignore_errors=True)
+
+
+async def _make_preview(swapper, job: dict) -> tuple[bytes, float]:
+    import video
+    src = await asyncio.to_thread(swapper.prepare_source, job["source"])
+    return await asyncio.to_thread(video.preview, swapper, src, job["scan"], job.get("chosen"), job["mode"],
+                                   job["enhance"], job["color"])
+
+
+async def _send_preview(chat, job: dict, preview_jpg: bytes, sec_per_frame: float) -> None:
+    total = job["scan"]["total"]
+    minutes = max(1, round(sec_per_frame * total * 1.15 / 60))  # +15% לפירוק והרכבה
+    who = ""
+    if job.get("chosen"):
+        who = "👥 כל האנשים\n" if job.get("pick") == "all" else f"👤 אדם מספר {job['pick']}\n"
+    await chat.send_photo(
+        preview_jpg,
+        caption=(f"👀 תצוגה מקדימה - ככה ייראו הפנים בסרטון.\n\n{who}"
+                 f"{_glasses_line(job)}\n"
+                 f"⏱️ עיבוד הסרטון המלא: {total} פריימים, בערך {minutes} דק'.\n"
+                 "להמשיך?"),
+        reply_markup=InlineKeyboardMarkup([[btn("✅ המשך לסרטון המלא", "vjob:go"), btn("❌ בטל", "vjob:no")]]),
+    )
+
+
+async def on_video_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
+    """נבחר אדם (או כולם) בסרטון -> תצוגה מקדימה של הבחירה."""
+    query = update.callback_query
+    job = context.chat_data.get("video_job")
+    if not job or "scan" not in job or job.get("chosen"):
+        await query.answer("פג תוקף - שלח את הסרטון שוב")
+        return
+    faces = job["scan"]["faces"]
+    job["chosen"] = faces if choice == "all" else [faces[int(choice) - 1]]
+    job["pick"] = choice
+    await query.answer("👥 כולם" if choice == "all" else f"אדם {choice}")
+    try:
+        await query.edit_message_reply_markup(None)
+    except BadRequest:
+        pass
+    chat = update.effective_chat
+    status = await chat.send_message("🔍 מכין תצוגה מקדימה...")
+    try:
+        async with _swap_lock:
+            swapper = await asyncio.to_thread(_load_swapper)
+            preview_jpg, sec_per_frame = await _make_preview(swapper, job)
+        await status.delete()
+        await _send_preview(chat, job, preview_jpg, sec_per_frame)
+    except Exception as e:
+        _drop_video_job(context)
+        await _video_error(status, e)
 
 
 async def on_video_job_button(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str) -> None:
@@ -1347,7 +1404,7 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
             try:
                 info = await asyncio.to_thread(video.swap_video, swapper, src, job["in_path"], out_path,
                                                job["mode"], job["enhance"], job["color"], progress, cancel,
-                                               job["remove_glasses"])
+                                               job["remove_glasses"], job.get("chosen"))
             except Exception:
                 await _flush(pending)
                 raise
