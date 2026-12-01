@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 bot.log
-models/
+models
 access.json
 access.tmp
 bot.pid
