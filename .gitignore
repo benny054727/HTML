@@ -9,3 +9,5 @@ bot.pid
 bot.log.1
 gen_models/
 gen_test.png
+gen_scene.png
+gen_face.png

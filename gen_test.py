@@ -3,6 +3,9 @@
 Step 1 - probe (small, downloads NO models, only lists what exists):
     python gen_test.py probe
 
+Step 3 - generate a scene and put YOUR face in it (needs the face swap models):
+    python gen_test.py face selfie.jpg "on a beach at sunset"
+
 Step 2 - download one model and generate ONE test image (prompt in English):
     python gen_test.py run
     python gen_test.py run "an astronaut riding a horse on the moon"
@@ -12,6 +15,7 @@ The image is saved as gen_test.png. Models go to gen_models/ (delete it to free 
 Output is in English because Termux shows Hebrew reversed.
 """
 
+import gc
 import gzip
 import html
 import json
@@ -238,6 +242,8 @@ def session(path: Path):
     import onnxruntime as ort
     o = ort.SessionOptions()
     o.log_severity_level = 3
+    o.enable_cpu_mem_arena = False  # less memory kept around between steps
+    o.enable_mem_pattern = False
     return ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"])
 
 
@@ -294,6 +300,7 @@ def generate(root: Path, prompt: str, steps: int | None, seed: int, out: Path) -
     ids = np.array([tok(prompt, pad_id)], dtype=np_dtype(inp.type))
     cond = enc.run(None, {inp.name: ids})[0]
     del enc
+    gc.collect()
     print(f"  text encoder: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
 
     # 2. denoise
@@ -360,6 +367,7 @@ def generate(root: Path, prompt: str, steps: int | None, seed: int, out: Path) -
             print(f"    step {i + 1}/{len(times)}  ({time.time() - t:.1f}s)")
         latents = x
     del unet
+    gc.collect()
     print(f"  unet:         {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
 
     # 3. latents -> image
@@ -401,10 +409,98 @@ def run(args: list[str]) -> None:
     print("  termux-share gen_test.png   (or copy it: cp gen_test.png ~/storage/downloads/)")
 
 
+# ---------------------------------------------------------------- scene + your face
+
+FACE_PROMPT = ("close-up portrait photo of a person, {scene}, face clearly visible, looking at the camera, "
+               "detailed face, sharp focus, high quality")
+FACE_TRIES = 3
+
+
+def _generate_child(root: str, prompt: str, seed: int, out: str) -> None:
+    """Runs in a separate process, so all its memory goes back to the phone when it ends."""
+    generate(Path(root), prompt, None, seed, Path(out))
+
+
+def ai_label(img):
+    """Small 'AI generated' mark in the corner."""
+    from PIL import ImageDraw
+    img = img.convert("RGB")
+    d = ImageDraw.Draw(img)
+    text = "AI generated"
+    x0, y0, x1, y1 = d.textbbox((0, 0), text)
+    w, h = x1 - x0, y1 - y0
+    X, Y = img.width - w - 10, img.height - h - 10
+    d.rectangle([X - 4, Y - 3, X + w + 4, Y + h + 4], fill=(0, 0, 0))
+    d.text((X - x0, Y - y0), text, fill=(255, 255, 255))
+    return img
+
+
+def face(args: list[str]) -> None:
+    import multiprocessing as mp
+    import numpy as np
+    from PIL import Image
+
+    if len(args) < 2:
+        raise SystemExit('Usage: python gen_test.py face selfie.jpg "on a beach at sunset"')
+    selfie, scene = Path(args[0]).expanduser(), " ".join(args[1:])
+    if not selfie.is_file():
+        raise SystemExit(f"Selfie not found: {selfie}")
+    if any("\u0590" <= c <= "\u05ff" for c in scene):
+        raise SystemExit("The description must be in English for now (the model does not understand Hebrew).")
+    root = fetch_model(DEFAULT_REPO)
+    prompt = FACE_PROMPT.format(scene=scene)
+    print(f"Prompt: {prompt}")
+    t_all = time.time()
+
+    import faceswap as fs  # the bot's face swap (models/ folder)
+    scene_path = HERE / "gen_scene.png"
+    ctx = mp.get_context("spawn")
+    faces, img = None, None
+    for attempt in range(1, FACE_TRIES + 1):
+        t = time.time()
+        p = ctx.Process(target=_generate_child, args=(str(root), prompt, 1000 + attempt, str(scene_path)))
+        p.start()
+        p.join()
+        if p.exitcode != 0:
+            raise SystemExit(f"Generation failed (exit code {p.exitcode}) - maybe out of memory.")
+        img = Image.open(scene_path).convert("RGB")
+        if fs_swapper is None:
+            _load_swapper()
+        faces = fs_swapper.detect(np.asarray(img))
+        size = int(faces[0][0][2] - faces[0][0][0]) if faces else 0
+        print(f"Attempt {attempt}: scene in {time.time() - t:.0f}s, face found: {bool(faces)}"
+              + (f" ({size}px wide)" if faces else ""))
+        if faces and size >= 48:
+            break
+    else:
+        raise SystemExit("No clear face in the generated scenes. Try a description where the person is closer.")
+
+    t = time.time()
+    out, _ = fs_swapper.swap_faces(selfie.read_bytes(), scene_path.read_bytes(), False, "gpen", 0.6, True)
+    from io import BytesIO
+    result = ai_label(Image.open(BytesIO(out)))
+    result.save(HERE / "gen_face.png")
+    print(f"Face swap: {time.time() - t:.0f}s (peak memory of this process {peak_mb()} MB)")
+    print(f"\nDONE in {time.time() - t_all:.0f}s")
+    print("Saved: gen_scene.png (the generated scene) and gen_face.png (with your face)")
+    print("Send both to Claude:  cp gen_scene.png gen_face.png ~/storage/downloads/")
+
+
+fs_swapper = None
+
+
+def _load_swapper() -> None:
+    global fs_swapper
+    import faceswap as fs
+    fs_swapper = fs.FaceSwapper()
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "probe":
         probe()
     elif len(sys.argv) > 1 and sys.argv[1] == "run":
         run(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "face":
+        face(sys.argv[2:])
     else:
         print(__doc__)
