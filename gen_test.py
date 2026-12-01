@@ -6,6 +6,9 @@ Step 1 - probe (small, downloads NO models, only lists what exists):
 Step 3 - generate a scene and put YOUR face in it (needs the face swap models):
     python gen_test.py face selfie.jpg "on a beach at sunset"
 
+Find anime-style models (lists only, downloads nothing):
+    python gen_test.py probe-anime
+
 Step 2 - download one model and generate ONE test image (prompt in English):
     python gen_test.py run
     python gen_test.py run "an astronaut riding a horse on the moon"
@@ -38,6 +41,9 @@ DEFAULT_PROMPT = "a photo of a man standing on a beach at sunset, palm trees, hi
 # ---------------------------------------------------------------- probe
 
 SEARCHES = ["sd-turbo onnx", "sdxs onnx", "sd turbo onnx", "small stable diffusion onnx", "lcm onnx"]
+# anime-trained models (SD 1.5 family), for real anime style
+ANIME_SEARCHES = ["anime onnx", "anything onnx", "counterfeit onnx", "meinamix onnx", "lcm anime onnx",
+                  "anything-v5 onnx", "dreamshaper anime onnx", "manga onnx", "waifu onnx", "cartoon onnx"]
 PARTS = ("text_encoder", "unet", "vae_decoder", "tokenizer", "scheduler")
 
 
@@ -65,10 +71,10 @@ def files(repo: str) -> list[dict]:
     return info.get("siblings", [])
 
 
-def probe() -> None:
-    print("Searching HuggingFace for small ONNX text-to-image models...\n")
+def probe(searches: list[str] = SEARCHES) -> None:
+    print("Searching HuggingFace for ONNX image models...\n")
     repos = {}
-    for q in SEARCHES:
+    for q in searches:
         for m in search(q):
             repos.setdefault(m["id"], m.get("downloads", 0))
     if not repos:
@@ -76,10 +82,10 @@ def probe() -> None:
         return
 
     good = []
-    for repo, downloads in sorted(repos.items(), key=lambda x: -x[1])[:25]:
+    for repo, downloads in sorted(repos.items(), key=lambda x: -x[1])[:40]:
         sib = files(repo)
         onnx = [f for f in sib if f["rfilename"].endswith((".onnx", ".onnx_data", ".onnx.data", ".pb"))]
-        has = {p: any(f["rfilename"].startswith(p + "/") for f in sib) for p in PARTS}
+        has = {p: any(f["rfilename"].startswith(p + "/") for f in sib) for p in PARTS + ("vae_encoder",)}
         if not onnx or not (has["unet"] and has["text_encoder"] and has["vae_decoder"]):
             continue
         total = sum(f.get("size") or 0 for f in onnx)
@@ -92,8 +98,8 @@ def probe() -> None:
         return
 
     print(f"Found {len(good)} usable model(s):\n")
-    for i, (repo, downloads, total, has, onnx) in enumerate(good[:8], 1):
-        missing = [p for p in ("tokenizer", "scheduler") if not has[p]]
+    for i, (repo, downloads, total, has, onnx) in enumerate(good[:12], 1):
+        missing = [p for p in ("tokenizer", "scheduler", "vae_encoder") if not has[p]]
         print(f"[{i}] {repo}")
         print(f"    downloads {downloads:,} | onnx total {total / 1e9:.2f} GB"
               + (f" | missing: {', '.join(missing)}" if missing else ""))
@@ -498,6 +504,8 @@ def _load_swapper() -> None:
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "probe":
         probe()
+    elif len(sys.argv) > 1 and sys.argv[1] == "probe-anime":
+        probe(ANIME_SEARCHES)
     elif len(sys.argv) > 1 and sys.argv[1] == "run":
         run(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "face":
