@@ -138,6 +138,7 @@ BACK_HOME_KB = InlineKeyboardMarkup([[btn("🏠 תפריט ראשי", "home")]])
 def home_keyboard(context) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
+        [btn("🎨 יצירה עם AI", "go:ai")],
         [btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
          btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
         [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
@@ -181,6 +182,11 @@ def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
 
 HELP_TEXT = (
     "❓ איך משתמשים:\n\n"
+    "🎨 יצירה עם AI:\n"
+    "1. לוחצים 'יצירה עם AI'\n"
+    "2. שולחים תמונה של הפנים\n"
+    "3. כותבים באנגלית מה רוצים, למשל: on a beach at sunset\n"
+    "הבוט יוצר תמונה ושם בה את הפנים (כ-1-2 דקות, הכל בטלפון).\n\n"
     "📸 החלפה בתמונה:\n"
     "1. לוחצים 'החלפה בתמונה'\n"
     "2. שולחים תמונה מקורית - ממנה נלקחות הפנים\n"
@@ -374,7 +380,11 @@ async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """כל טקסט (כולל הכפתור הקבוע '🏠 תפריט ראשי') - מציג את דף הבית."""
-    if update.message.text.strip() != HOME_TEXT and context.user_data.get("step"):
+    text = update.message.text.strip()
+    if text != HOME_TEXT and context.user_data.get("step") == "aiprompt":
+        await on_ai_prompt(update, context, text)
+        return
+    if text != HOME_TEXT and context.user_data.get("step"):
         await update.message.reply_text("📎 מחכה לקובץ. לביטול:", reply_markup=CANCEL_KB)
         return
     await show_home(update, context)
@@ -388,6 +398,10 @@ async def begin_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: s
     if kind == "photo":
         context.user_data["step"] = "source"
         text = "📸 החלפת פנים בתמונה\n\n1️⃣ שלח עכשיו את התמונה המקורית - ממנה אקח את הפנים."
+    elif kind == "ai":
+        context.user_data["step"] = "aisource"
+        text = ("🎨 יצירה עם AI\n\n1️⃣ שלח עכשיו תמונה של הפנים - אותן אשים בתמונה שתיווצר.\n"
+                "(הכל נוצר כאן בטלפון, בלי לשלוח לשום שירות חיצוני)")
     else:
         context.user_data["step"] = "vsource"
         text = ("🎬 החלפת פנים בסרטון\n\n1️⃣ שלח עכשיו את התמונה המקורית - ממנה אקח את הפנים.\n\n"
@@ -410,6 +424,9 @@ async def _accept_source(update: Update, context: ContextTypes.DEFAULT_TYPE, sou
     if context.user_data.get("step") == "source":
         context.user_data["step"] = "target"
         text = "✅ קיבלתי.\n\n2️⃣ עכשיו שלח את תמונת היעד - אליה אעביר את הפנים."
+    elif context.user_data.get("step") == "aisource":
+        context.user_data["step"] = "aiprompt"
+        text = AI_PROMPT_TEXT
     else:
         context.user_data["step"] = "video"
         text = "✅ קיבלתי.\n\n2️⃣ עכשיו שלח את הסרטון - אליו אעביר את הפנים (עד 20MB)."
@@ -508,7 +525,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "src:last":
         last = context.chat_data.get("last_source")
-        if not last or context.user_data.get("step") not in ("source", "vsource"):
+        if not last or context.user_data.get("step") not in ("source", "vsource", "aisource"):
             await query.answer("פג תוקף - התחל מחדש מהתפריט")
             return
         await query.answer("🙂 משתמש בפנים הקודמות")
@@ -523,6 +540,15 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "home":
         await show_home(update, context, edit=True)
+    elif data == "ai:again":
+        # עוד יצירה עם אותן פנים - ישר לשלב התיאור
+        last = context.chat_data.get("last_source")
+        if not last:
+            await begin_flow(update, context, "ai")
+        else:
+            context.user_data.clear()
+            context.user_data.update(step="aiprompt", source=last)
+            await update.effective_chat.send_message(AI_PROMPT_TEXT, reply_markup=CANCEL_KB)
     elif data.startswith("go:"):
         await begin_flow(update, context, data[3:])
     elif data.startswith("menu:"):
@@ -566,8 +592,12 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     step = context.user_data.get("step")
 
-    if step in ("source", "vsource"):
+    if step in ("source", "vsource", "aisource"):
         await _accept_source(update, context, await _download(update))
+        return
+
+    if step == "aiprompt":
+        await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
         return
 
     if step == "video":
@@ -619,6 +649,95 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if missing:
         caption += f"\n\n⚠️ מודל החידוד '{missing}' לא הורד, אז התמונה בלי חידוד. ב-Termux הרץ: python download_models.py"
     await msg.reply_photo(result, caption=caption, reply_markup=after_result_kb("photo"))
+
+
+# ---------- יצירה עם AI ----------
+
+AI_PROMPT_TEXT = (
+    "✅ קיבלתי.\n\n2️⃣ עכשיו כתוב באנגלית מה אתה רוצה בתמונה. למשל:\n"
+    "• on a beach at sunset\n"
+    "• as an astronaut on the moon\n"
+    "• in a suit at a wedding\n"
+    "• as a superhero, comic book style"
+)
+AI_AGAIN_KB = InlineKeyboardMarkup([[btn("🔁 תיאור אחר", "ai:again"), btn("🏠 תפריט ראשי", "home")]])
+
+
+async def ai_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await begin_flow(update, context, "ai")
+
+
+async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str) -> None:
+    msg = update.message
+    import aigen  # נטען רק כשצריך
+
+    if any("\u0590" <= c <= "\u05ff" for c in scene):
+        await msg.reply_text("✏️ בינתיים צריך לכתוב את התיאור באנגלית (המודל לא מבין עברית). נסה שוב:",
+                             reply_markup=CANCEL_KB)
+        return
+    if len(scene) > 300:
+        await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
+        return
+    if aigen.blocked(scene):
+        await msg.reply_text("😕 את התיאור הזה אני לא יוצר עם פנים של אדם אמיתי. נסה תיאור אחר:",
+                             reply_markup=CANCEL_KB)
+        return
+
+    source = context.user_data.get("source")
+    context.user_data.clear()
+    enhance = None if _enhance(context) == "off" else _enhance(context)
+    color = _color(context) / 100
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
+    _active_cancels.add(cancel)
+    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))  # אותה קידומת - מתנקה אוטומטית בהפעלה
+    status = await msg.reply_text("⏳ ממתין...", reply_markup=STOP_KB)
+    try:
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            swapper = await asyncio.to_thread(_load_swapper)
+            loop = asyncio.get_running_loop()
+
+            def progress(attempt: int, tries: int) -> None:
+                text = ("🎨 יוצר את התמונה... (בערך דקה)" if attempt == 1 else
+                        f"🎨 לא יצאו פנים ברורות, מנסה שוב ({attempt}/{tries})...")
+                asyncio.run_coroutine_threadsafe(status.edit_text(text, reply_markup=STOP_KB), loop)
+
+            image, swapped, secs = await asyncio.to_thread(
+                aigen.create, swapper, source, scene, workdir, enhance, color, cancel, progress)
+        await status.delete()
+        if swapped:
+            caption = f"✅ הנה! ({secs:.0f} שניות)"
+        else:
+            caption = ("😕 בתמונה שנוצרה אין פנים ברורות, אז לא הוחלפו פנים.\n"
+                       "זו התמונה שנוצרה. נסה תיאור שבו האדם קרוב יותר, למשל close-up.")
+        await msg.reply_photo(image, caption=caption, reply_markup=AI_AGAIN_KB)
+    except Exception as e:
+        name = type(e).__name__
+        if name in ("Cancelled", "_Stopped"):
+            await status.edit_text("⛔ נעצר.", reply_markup=AI_AGAIN_KB)
+        elif name == "ModelMissing":
+            await status.edit_text(
+                "❌ מודל היצירה עוד לא הורד. ב-Termux, פקודה אחת בכל פעם:\n"
+                "./stop.sh\npython gen_test.py run\n./run.sh --background",
+                reply_markup=BACK_HOME_KB)
+        elif name == "NoFaceError":
+            await status.edit_text("😕 לא מצאתי פנים בתמונה ששלחת. נסה תמונה אחרת.",
+                                   reply_markup=after_result_kb("ai"))
+        elif isinstance(e, FileNotFoundError):
+            await status.edit_text(f"❌ חסרים קבצי המודלים: {e}\n\nב-Termux הרץ: python download_models.py",
+                                   reply_markup=BACK_HOME_KB)
+        else:
+            log.exception("יצירה עם AI נכשלה")
+            await status.edit_text("❌ משהו השתבש ביצירה (אולי חסר זיכרון). נסה שוב.", reply_markup=AI_AGAIN_KB)
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 # ---------- קבלת סרטונים ----------
@@ -840,6 +959,7 @@ COMMANDS = [
     BotCommand("start", "דף הבית"),
     BotCommand("swap", "החלפת פנים בתמונה"),
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
+    BotCommand("ai", "יצירת תמונה עם AI"),
     BotCommand("enhance", "בחירת חידוד פנים"),
     BotCommand("color", "העברת צבע עור (0-100)"),
     BotCommand("videomode", "מצב סרטונים: מהיר/איכותי"),
@@ -913,6 +1033,7 @@ def main() -> None:
     app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("swap", swap_cmd))
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
+    app.add_handler(CommandHandler("ai", ai_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CommandHandler("enhance", enhance_cmd))
     app.add_handler(CommandHandler("color", color_cmd))
