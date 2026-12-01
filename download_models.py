@@ -18,6 +18,11 @@ SWAPPER_URL = "https://github.com/facefusion/facefusion-assets/releases/download
 GFPGAN_URL = ASSETS + "gfpgan_1.4.onnx"
 GPEN_URL = ASSETS + "gpen_bfr_512.onnx"
 RESTORE_URL = ASSETS + "restoreformer_plus_plus.onnx"
+ANIME_URLS = {
+    "AnimeGANv3_Hayao_36.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3/releases/download/v1.1.0/AnimeGANv3_Hayao_36.onnx",
+    "AnimeGANv3_Shinkai_37.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3/releases/download/v1.1.0/AnimeGANv3_Shinkai_37.onnx",
+    "AnimeGANv3_large_Ghibli_c1_e299.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3_Portrait_Inference/releases/download/1.0/AnimeGANv3_large_Ghibli_c1_e299.onnx",
+}
 PARSER_URL = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.1.0/bisenet_resnet_18.onnx"
 
 # שם קובץ -> sha256 (לוודא שההורדה תקינה ושזה בדיוק הקובץ שנבדק)
@@ -30,6 +35,9 @@ HASHES = {
     "gpen_bfr_512.onnx": "d5f066b9068a8b74217f9712e28e875a6144629b108a6f7355acbdb3a2832c54",
     "restoreformer_plus_plus.onnx": "164818b70d1745da4108a45c9263b05452236d14ac0ffab2202af0ac4a438195",
     "bisenet_resnet_18.onnx": "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9",
+    "AnimeGANv3_Hayao_36.onnx": "95ba7b219073fd5b12f569bc38056ffd3019cf4caf15b1feb9f73d1286c9f69d",
+    "AnimeGANv3_Shinkai_37.onnx": "8dc4d789c44db472447806583c56809e155280225b991bd79f9e2cb20793dcb9",
+    "AnimeGANv3_large_Ghibli_c1_e299.onnx": "ad950eabe2a556424b1cacf0f4b7847777ea44033482e673771da878054c1e37",
 }
 
 
@@ -109,6 +117,13 @@ def main() -> None:
         download(PARSER_URL, MODELS_DIR / "bisenet_resnet_18.onnx")
     else:
         print("✅ מודל זיהוי המשקפיים כבר קיים")
+
+    for name, url in ANIME_URLS.items():
+        if not ok(name):
+            print(f"⬇️  מוריד את מודל האנימה {name} (~5MB)...")
+            download(url, MODELS_DIR / name)
+        else:
+            print(f"✅ מודל האנימה {name} כבר קיים")
 
     print("🔎 בודק שהקבצים תקינים...")
     bad = [n for n in HASHES if not ok(n)]
