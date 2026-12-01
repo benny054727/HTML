@@ -9,6 +9,10 @@ Step 3 - generate a scene and put YOUR face in it (needs the face swap models):
 Find anime-style models (lists only, downloads nothing):
     python gen_test.py probe-anime
 
+Turn YOUR photo into real anime style (MeinaMix, ~2.1GB download, a few minutes per image):
+    python gen_test.py anime selfie.jpg
+    python gen_test.py anime selfie.jpg --strength 0.6 --steps 20
+
 Step 2 - download one model and generate ONE test image (prompt in English):
     python gen_test.py run
     python gen_test.py run "an astronaut riding a horse on the moon"
@@ -138,12 +142,12 @@ def download(repo: str, path: str, dest: Path) -> None:
     part.rename(dest)
 
 
-def fetch_model(repo: str) -> Path:
+def fetch_model(repo: str, parts=("text_encoder", "unet", "vae_decoder")) -> Path:
     root = MODELS / repo.replace("/", "__")
     sib = [f["rfilename"] for f in files(repo)]
     if not sib:
         raise SystemExit(f"Could not list files of {repo} (no internet?)")
-    want = [p for p in sib if p.split("/")[0] in ("text_encoder", "unet", "vae_decoder")
+    want = [p for p in sib if p.split("/")[0] in parts
             and p.endswith((".onnx", ".onnx_data", ".onnx.data", ".pb"))]
     want += [p for p in sib if p in ("scheduler/scheduler_config.json", "tokenizer/tokenizer_config.json",
                                       "vae_decoder/config.json", "unet/config.json", "model_index.json")]
@@ -415,6 +419,133 @@ def run(args: list[str]) -> None:
     print("  termux-share gen_test.png   (or copy it: cp gen_test.png ~/storage/downloads/)")
 
 
+# ---------------------------------------------------------------- photo -> real anime (img2img)
+
+ANIME_REPO = "softwareweaver/Meinamix-Olive-Onnx"
+ANIME_PROMPT = ("anime style portrait, masterpiece, best quality, detailed eyes, clean line art, "
+                "vibrant colors, cel shading, fully clothed")
+ANIME_NEGATIVE = ("nsfw, nude, naked, cleavage, underwear, lowres, bad anatomy, bad hands, extra fingers, "
+                  "worst quality, low quality, blurry, realistic, photo, 3d")
+
+
+def anime_img2img(root: Path, photo: Path, out: Path, strength: float = 0.55, steps: int = 20,
+                  guidance: float = 7.0, seed: int = 42, prompt: str = ANIME_PROMPT,
+                  negative: str = ANIME_NEGATIVE) -> None:
+    """Redraws the photo in anime style: encode -> add noise -> denoise with the anime model."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    sched = read_json(root / "scheduler/scheduler_config.json")
+    ac = alphas_cumprod(sched)
+    pred = sched.get("prediction_type", "epsilon")
+    t_all = time.time()
+
+    # the photo, 512 on the short side (SD 1.5 size), multiple of 8
+    img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
+    sc = 512 / min(img.size)
+    w, h = (round(img.width * sc) // 8 * 8, round(img.height * sc) // 8 * 8)
+    w, h = min(w, 768), min(h, 768)
+    img = ImageOps.fit(img, (w, h))
+    print(f"Photo {w}x{h}, strength {strength}, steps {steps}, guidance {guidance}")
+
+    # 1. prompt + negative prompt -> embeddings
+    t = time.time()
+    tok = ClipTokenizer()
+    enc = session(find_onnx(root, "text_encoder"))
+    inp = enc.get_inputs()[0]
+    embs = [enc.run(None, {inp.name: np.array([tok(p, ClipTokenizer.EOS)], dtype=np_dtype(inp.type))})[0]
+            for p in (negative, prompt)]
+    del enc
+    gc.collect()
+    print(f"  text encoder: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 2. photo -> latents
+    t = time.time()
+    venc = session(find_onnx(root, "vae_encoder"))
+    vin = venc.get_inputs()[0]
+    x = (np.asarray(img, np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
+    scale = read_json(root / "vae_decoder/config.json").get("scaling_factor", 0.18215)
+    latents0 = venc.run(None, {vin.name: x.astype(np_dtype(vin.type))})[0].astype(np.float64) * scale
+    del venc
+    gc.collect()
+    print(f"  vae encoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 3. add noise, then denoise in anime style (Euler, classifier-free guidance)
+    t = time.time()
+    unet = session(find_onnx(root, "unet"))
+    ins = {i.name: i for i in unet.get_inputs()}
+    print("  unet inputs:", ", ".join(f"{i.name}:{i.type[7:-1]}{i.shape}" for i in ins.values()))
+    f_dtype, t_dtype = np_dtype(ins["sample"].type), np_dtype(ins["timestep"].type)
+    e_dtype = np_dtype(ins["encoder_hidden_states"].type)
+    batch_ok = not isinstance(ins["sample"].shape[0], int) or ins["sample"].shape[0] == 2
+
+    def eps(x_in, ts):
+        ts_arr = np.array([ts], dtype=t_dtype) if len(ins["timestep"].shape) else np.array(ts, dtype=t_dtype)
+        if batch_ok:  # both prompts in one run
+            feed = {"sample": np.concatenate([x_in, x_in]).astype(f_dtype),
+                    "timestep": np.concatenate([ts_arr, ts_arr]) if len(ins["timestep"].shape) else ts_arr,
+                    "encoder_hidden_states": np.concatenate(embs).astype(e_dtype)}
+            out = unet.run(None, feed)[0].astype(np.float64)
+            uncond, cond = out[0:1], out[1:2]
+        else:
+            uncond, cond = (unet.run(None, {"sample": x_in.astype(f_dtype), "timestep": ts_arr,
+                                            "encoder_hidden_states": e.astype(e_dtype)})[0].astype(np.float64)
+                            for e in embs)
+        return uncond + guidance * (cond - uncond)
+
+    times = np.linspace(999, 0, steps + 1)[:-1].round().astype(int)
+    start = min(int(steps * (1 - strength)), steps - 1)
+    times = times[start:]
+    sig = lambda ts: np.sqrt((1 - ac[ts]) / ac[ts])
+    rng = np.random.default_rng(seed)
+    x = latents0 + sig(times[0]) * rng.standard_normal(latents0.shape)
+    for i, ts in enumerate(times):
+        sigma = sig(ts)
+        model_in = x / np.sqrt(sigma ** 2 + 1)
+        e = eps(model_in, int(ts))
+        if pred == "v_prediction":
+            a = ac[ts]
+            x0 = np.sqrt(a) * model_in - np.sqrt(1 - a) * e
+        else:
+            x0 = x - sigma * e
+        x = x0 + sig(times[i + 1]) * (x - x0) / sigma if i < len(times) - 1 else x0
+        print(f"    step {i + 1}/{len(times)}  ({time.time() - t:.0f}s)", flush=True)
+    del unet
+    gc.collect()
+    print(f"  unet:         {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 4. latents -> image
+    t = time.time()
+    vae = session(find_onnx(root, "vae_decoder"))
+    vin = vae.get_inputs()[0]
+    im = vae.run(None, {vin.name: (x / scale).astype(np_dtype(vin.type))})[0][0].astype(np.float32)
+    del vae
+    print(f"  vae decoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+    Image.fromarray(((im.transpose(1, 2, 0) + 1) * 127.5).clip(0, 255).astype(np.uint8)).save(out)
+    print(f"\nDONE in {time.time() - t_all:.0f}s, peak memory {peak_mb()} MB")
+
+
+def anime_cmd(args: list[str]) -> None:
+    if not args:
+        raise SystemExit("Usage: python gen_test.py anime selfie.jpg [--strength 0.55] [--steps 20]")
+    photo = Path(args[0]).expanduser()
+    if not photo.is_file():
+        raise SystemExit(f"Photo not found: {photo}")
+    opts = {"--strength": 0.55, "--steps": 20.0, "--guidance": 7.0}
+    for i, a in enumerate(args[1:], 1):
+        if a in opts and i + 1 < len(args):
+            opts[a] = float(args[i + 1])
+    root = fetch_model(ANIME_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
+    try:
+        anime_img2img(root, photo, HERE / "gen_anime.png", opts["--strength"], int(opts["--steps"]), opts["--guidance"])
+    except Exception as e:
+        if "NOT_IMPLEMENTED" in str(e) or "Could not find an implementation" in str(e):
+            raise SystemExit(f"This model uses operations the phone CPU cannot run:\n{str(e)[:300]}\n"
+                             "Send a screenshot to Claude.")
+        raise
+    print("Saved: gen_anime.png  ->  cp gen_anime.png ~/storage/downloads/")
+
+
 # ---------------------------------------------------------------- scene + your face
 
 FACE_PROMPT = ("close-up portrait photo of a person, {scene}, face clearly visible, looking at the camera, "
@@ -510,6 +641,8 @@ if __name__ == "__main__":
         run(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "face":
         face(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "anime":
+        anime_cmd(sys.argv[2:])
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:
