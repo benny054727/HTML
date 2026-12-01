@@ -535,6 +535,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await on_access_button(update, context, data)
         return
 
+    if data.startswith("pick:"):
+        await on_pick(update, context, data[5:])
+        return
+
     if data.startswith("vjob:"):
         await on_video_job_button(update, context, data[5:])
         return
@@ -636,6 +640,10 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await anime_photo(update, context)
         return
 
+    if step == "pickface":
+        await msg.reply_text("👥 קודם בחר בכפתורים את מי להחליף (או ❌ ביטול).")
+        return
+
     if step == "story":
         await story_photo(update, context)
         return
@@ -655,20 +663,46 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     source = context.user_data["source"]
     target = await _download(update)
     context.user_data.clear()
+    await _photo_swap(update, context, source, target)
 
-    status = await msg.reply_text("⏳ מחליף פנים... (בפעם הראשונה זה לוקח קצת יותר, כי המודלים נטענים)")
-    await msg.chat.send_action("upload_photo")
+
+PICK_LIMIT = 10  # כמה פנים לכל היותר מציגים לבחירה
+
+
+async def _photo_swap(update: Update, context: ContextTypes.DEFAULT_TYPE, source: bytes, target: bytes,
+                      chosen: list | None = None) -> None:
+    """החלפה בתמונה. chosen=None: אם יש כמה פנים - קודם שואלים את מי להחליף."""
+    chat = update.effective_chat
+    status = await chat.send_message("⏳ מחליף פנים... (בפעם הראשונה זה לוקח קצת יותר, כי המודלים נטענים)")
+    await chat.send_action("upload_photo")
     try:
         async with _swap_lock:  # אחד בכל פעם, כדי לא להעמיס על הטלפון
             swapper = await asyncio.to_thread(_load_swapper)
+            if chosen is None:
+                faces = await asyncio.to_thread(swapper.faces_for_pick, target, PICK_LIMIT)
+                if len(faces) > 1:  # כמה אנשים - שואלים את מי להחליף
+                    import faceswap
+                    numbered = await asyncio.to_thread(faceswap.number_faces, target, faces)
+                    context.user_data.update(step="pickface", source=source, target=target, faces=faces)
+                    await status.delete()
+                    nums = [btn(str(i), f"pick:{i}") for i in range(1, len(faces) + 1)]
+                    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+                    rows.append([btn("👥 כולם", "pick:all"), btn("❌ ביטול", "cancel")])
+                    await chat.send_photo(numbered, caption=f"👥 יש בתמונה {len(faces)} אנשים. את מי להחליף?",
+                                          reply_markup=InlineKeyboardMarkup(rows))
+                    return
             enhance = _enhance(context)
             enhance = None if enhance == "off" else enhance
             color = _color(context) / 100
             # אם מודל החידוד שנבחר לא הורד - מחליפים בלי חידוד ומודיעים
             missing = enhance if enhance and await asyncio.to_thread(swapper.enhancer, enhance) is None else None
             remove_glasses = True if _glasses(context) == "always" else None  # None = אוטומטי
-            result, _ = await asyncio.to_thread(swapper.swap_faces, source, target, False, enhance, color,
-                                                remove_glasses)
+            if chosen:
+                result = await asyncio.to_thread(swapper.swap_chosen, source, target, chosen, enhance, color,
+                                                 remove_glasses)
+            else:
+                result, _ = await asyncio.to_thread(swapper.swap_faces, source, target, False, enhance, color,
+                                                    remove_glasses)
     except FileNotFoundError as e:
         log.error("חסרים קבצי מודלים: %s", e)
         await status.edit_text(
@@ -692,7 +726,26 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     caption = "✅ הנה!"
     if missing:
         caption += f"\n\n⚠️ מודל החידוד '{missing}' לא הורד, אז התמונה בלי חידוד. ב-Termux הרץ: python download_models.py"
-    await msg.reply_photo(result, caption=caption, reply_markup=after_result_kb("photo"))
+    await chat.send_photo(result, caption=caption, reply_markup=after_result_kb("photo"))
+
+
+async def on_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
+    """נבחרו פנים (מספר / כולם) בתמונה קבוצתית."""
+    query = update.callback_query
+    ud = context.user_data
+    if ud.get("step") != "pickface":
+        await query.answer("פג תוקף - התחל מחדש מהתפריט")
+        return
+    faces = ud["faces"]
+    chosen = faces if choice == "all" else [faces[int(choice) - 1]]
+    await query.answer("👥 כולם" if choice == "all" else f"פנים {choice}")
+    try:
+        await query.edit_message_reply_markup(None)
+    except BadRequest:
+        pass
+    source, target = ud["source"], ud["target"]
+    ud.clear()
+    await _photo_swap(update, context, source, target, chosen)
 
 
 # ---------- יצירה עם AI ----------

@@ -380,7 +380,7 @@ class FaceSwapper:
         mid_img = Image.fromarray(result.clip(0, 255).astype(np.uint8)) if stage1 else tgt_img
         mid_faces = faces
         if redetect and stage1:
-            mid_faces = (self.detect(np.asarray(mid_img)) or faces)[:len(faces)]
+            mid_faces = _match_faces(faces, self.detect(np.asarray(mid_img)))
         for _, kps, _ in mid_faces:
             result = self._swap_one(mid_img, result, kps, src.emb)
 
@@ -395,6 +395,21 @@ class FaceSwapper:
             for _, kps, _ in mid_faces:
                 result = _color_transfer(result, kps, src.stats, color, res_stats)
         return result, mid_faces
+
+    # --- בחירת פרצוף בתמונה קבוצתית ---
+    def faces_for_pick(self, target: bytes, limit: int = 10) -> list:
+        """הפנים בתמונה, ממוספרות משמאל לימין (עד limit הגדולות)."""
+        faces = self.detect(np.asarray(_open(target)))[:limit]
+        return sorted(faces, key=lambda f: (f[0][0] + f[0][2]) / 2)
+
+    def swap_chosen(self, source: bytes, target: bytes, chosen: list, enhance: str | None = "gpen",
+                    color: float = 0.6, remove_glasses: bool | None = None) -> bytes:
+        """מחליף רק את הפנים שנבחרו (רשימה מתוך faces_for_pick)."""
+        src = self.prepare_source(source)
+        result, _ = self.swap_image(src, _open(target), chosen, enhance, color, remove_glasses=remove_glasses)
+        out = BytesIO()
+        Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
+        return out.getvalue()
 
     def swap_prepared(self, src: "Source", target: bytes, enhance: str | None = "gpen", color: float = 0.6,
                       remove_glasses: bool | None = None) -> bytes | None:
@@ -433,6 +448,45 @@ class FaceSwapper:
         out = BytesIO()
         Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
         return out.getvalue(), len(tgt_faces)
+
+
+def _match_faces(wanted: list, found: list) -> list:
+    """לכל פנים שרצינו - הפנים הכי קרובות (לפי מרכז) מבין אלה שזוהו מחדש. אם אין קרובות - המקוריות."""
+    out = []
+    for face in wanted:
+        cx, cy = (face[0][0] + face[0][2]) / 2, (face[0][1] + face[0][3]) / 2
+        size = face[0][2] - face[0][0]
+        best = min(found, key=lambda f: ((f[0][0] + f[0][2]) / 2 - cx) ** 2 + ((f[0][1] + f[0][3]) / 2 - cy) ** 2,
+                   default=None)
+        if best is not None and abs((best[0][0] + best[0][2]) / 2 - cx) < size * 0.5 \
+                and abs((best[0][1] + best[0][3]) / 2 - cy) < size * 0.5:
+            out.append(best)
+        else:
+            out.append(face)
+    return out
+
+
+def number_faces(target: bytes, faces: list) -> bytes:
+    """התמונה עם מספר גדול על כל פנים (1, 2, 3...) - בשביל כפתורי הבחירה."""
+    from PIL import ImageFont
+    img = _open(target)
+    d = ImageDraw.Draw(img)
+    font_path = Path(__file__).parent / "fonts" / "Rubik.ttf"
+    for i, (bbox, _, _) in enumerate(faces, 1):
+        w = bbox[2] - bbox[0]
+        r = max(14, min(60, w * 0.28))
+        cx, cy = (bbox[0] + bbox[2]) / 2, bbox[1] - r * 1.1
+        cy = max(cy, r + 2)
+        d.rectangle([bbox[0], bbox[1], bbox[2], bbox[3]], outline=(255, 215, 0), width=max(2, int(r / 8)))
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 215, 0), outline=(0, 0, 0), width=2)
+        try:
+            font = ImageFont.truetype(str(font_path), int(r * 1.3))
+        except OSError:
+            font = ImageFont.load_default()
+        d.text((cx, cy), str(i), font=font, fill=(0, 0, 0), anchor="mm")
+    out = BytesIO()
+    img.save(out, "JPEG", quality=90)
+    return out.getvalue()
 
 
 class Source:
