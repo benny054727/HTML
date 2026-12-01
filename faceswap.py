@@ -411,17 +411,40 @@ class FaceSwapper:
         Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
         return out.getvalue()
 
+    def identify(self, target: bytes, faces: list, known: list, thresh: float = 0.45, margin: float = 0.1) -> list:
+        """אילו מהפנים (faces) הן של אנשים שכבר נבחרו (known = טביעות פנים). מחזיר רשימת מספרים (0..).
+
+        שמרני: רק התאמה חזקה (מעל thresh) ובפער ברור מהפנים השניות הכי דומות - אחרת לא מחזיר.
+        """
+        if not known or not faces:
+            return []
+        img = _open(target)
+        embs = [self.embedding(img, f[1]) for f in faces]
+        found = []
+        for k in known:
+            sims = [float(e @ k) for e in embs]
+            order = np.argsort(sims)[::-1]
+            best = int(order[0])
+            second = sims[int(order[1])] if len(order) > 1 else -1.0
+            if sims[best] >= thresh and sims[best] - second >= margin and best not in found:
+                found.append(best)
+        return sorted(found)
+
+    def face_embedding(self, target: bytes, face) -> np.ndarray:
+        """טביעת הפנים של אדם בתמונה - כדי לזהות אותו בתמונות הבאות."""
+        return self.embedding(_open(target), face[1])
+
     def swap_prepared(self, src: "Source", target: bytes, enhance: str | None = "gpen", color: float = 0.6,
-                      remove_glasses: bool | None = None) -> bytes | None:
-        """כמו swap_faces, אבל עם פנים מקור שהוכנו מראש (prepare_source), ורק לפנים הגדולות.
+                      remove_glasses: bool | None = None, chosen: list | None = None) -> bytes | None:
+        """כמו swap_faces, אבל עם פנים מקור שהוכנו מראש (prepare_source), ולפנים הגדולות (או chosen).
 
         מחזיר JPEG, או None אם אין פנים בתמונה (ואז משאירים אותה כמו שהיא).
         """
         tgt_img = _open(target)
-        faces = self.detect(np.asarray(tgt_img))
+        faces = chosen or self.detect(np.asarray(tgt_img))[:1]
         if not faces:
             return None
-        result, _ = self.swap_image(src, tgt_img, faces[:1], enhance, color, remove_glasses=remove_glasses)
+        result, _ = self.swap_image(src, tgt_img, faces, enhance, color, remove_glasses=remove_glasses)
         out = BytesIO()
         Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
         return out.getvalue()

@@ -535,6 +535,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await on_access_button(update, context, data)
         return
 
+    if data.startswith("spick:"):
+        await story_pick_button(update, context, data)
+        return
+
     if data.startswith("pick:"):
         await on_pick(update, context, data[5:])
         return
@@ -909,13 +913,85 @@ async def story_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if len(items) >= story.MAX_PHOTOS:
         await msg.reply_text(f"📖 אפשר עד {story.MAX_PHOTOS} תמונות. לחץ 'סיימתי'.", reply_markup=STORY_KB)
         return
-    items.append({"mid": msg.message_id, "data": await _download(update), "caption": (msg.caption or "").strip()})
+    item = {"mid": msg.message_id, "data": await _download(update), "caption": (msg.caption or "").strip()}
+    items.append(item)
     n = len(items)
+    if context.user_data.get("source") and await _story_pick(update, context, item, n):
+        return  # תמונה קבוצתית - נשלחה הודעת בחירה / זיהוי
     if msg.caption:
         text = f"✅ תמונה {n}: {msg.caption.strip()}\n\nשלח את התמונה הבאה, או לחץ 'סיימתי'."
     else:
         text = f"✅ תמונה {n} נשמרה.\n✏️ כתוב עכשיו שורה לתמונה הזו (או שלח את התמונה הבאה)."
     await msg.reply_text(text, reply_markup=STORY_KB)
+
+
+def _pick_rows(item: dict) -> list:
+    nums = [btn(str(i), f"spick:{item['mid']}:{i}") for i in range(1, len(item["faces"]) + 1)]
+    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+    rows.append([btn("👥 כולם", f"spick:{item['mid']}:all")])
+    return rows
+
+
+async def _story_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, item: dict, n: int) -> bool:
+    """בסיפור עם החלפת פנים: אם בתמונה יש כמה אנשים - מזהה לבד את מי שנבחר קודם, או שואל."""
+    import faceswap
+    chat = update.effective_chat
+    async with _swap_lock:
+        swapper = await asyncio.to_thread(_load_swapper)
+        faces = await asyncio.to_thread(swapper.faces_for_pick, item["data"], PICK_LIMIT)
+        if len(faces) <= 1:
+            return False
+        item["faces"], item["chosen"] = faces, None
+        known = context.user_data.get("story_known", [])
+        found = await asyncio.to_thread(swapper.identify, item["data"], faces, known)
+        numbered = await asyncio.to_thread(faceswap.number_faces, item["data"], faces)
+    line = f"\n✏️ שורה: {item['caption']}" if item["caption"] else "\n✏️ אפשר לכתוב עכשיו שורה לתמונה הזו."
+    if found:  # זיהינו את מי שבחרת בתמונה קודמת
+        item["chosen"] = [faces[i] for i in found]
+        who = ", ".join(str(i + 1) for i in found)
+        await chat.send_photo(
+            numbered,
+            caption=f"✅ תמונה {n}: זיהיתי את מי שבחרת קודם - מספר {who}.{line}",
+            reply_markup=InlineKeyboardMarkup(
+                [[btn("🔄 לא נכון, אבחר בעצמי", f"spick:{item['mid']}:redo")]] + list(STORY_KB.inline_keyboard)))
+    else:
+        await chat.send_photo(numbered, caption=f"👥 בתמונה {n} יש {len(faces)} אנשים. את מי להחליף?",
+                              reply_markup=InlineKeyboardMarkup(_pick_rows(item)))
+    return True
+
+
+async def story_pick_button(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    """spick:<mid>:<מספר|all|redo> - בחירת אדם בתמונה של סיפור."""
+    query = update.callback_query
+    _, mid, choice = data.split(":")
+    items = _story_items(context)
+    item = next((it for it in items if str(it["mid"]) == mid and it.get("faces")), None)
+    if item is None or context.user_data.get("step") not in ("story", "story_music"):
+        await query.answer("פג תוקף")
+        return
+    n = items.index(item) + 1
+    if choice == "redo":
+        item["chosen"] = None
+        await query.answer()
+        await update.effective_chat.send_message(f"👥 תמונה {n}: את מי להחליף?",
+                                                 reply_markup=InlineKeyboardMarkup(_pick_rows(item)))
+        return
+    faces = item["faces"]
+    item["chosen"] = faces if choice == "all" else [faces[int(choice) - 1]]
+    await query.answer("👥 כולם" if choice == "all" else f"אדם {choice}")
+    try:
+        await query.edit_message_reply_markup(None)
+    except BadRequest:
+        pass
+    if choice != "all":  # זוכרים את האדם הזה, כדי לזהות אותו לבד בתמונות הבאות
+        async with _swap_lock:
+            swapper = await asyncio.to_thread(_load_swapper)
+            emb = await asyncio.to_thread(swapper.face_embedding, item["data"], item["chosen"][0])
+        context.user_data.setdefault("story_known", []).append(emb)
+    who = "כולם" if choice == "all" else f"אדם {choice}"
+    line = f"\n✏️ שורה: {item['caption']}" if item["caption"] else "\n✏️ אפשר לכתוב עכשיו שורה לתמונה הזו."
+    await update.effective_chat.send_message(f"✅ תמונה {n}: {who}.{line}\n\nשלח את התמונה הבאה, או לחץ 'סיימתי'.",
+                                             reply_markup=STORY_KB)
 
 
 async def story_caption(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
@@ -951,6 +1027,11 @@ async def story_button(update: Update, context: ContextTypes.DEFAULT_TYPE, actio
         if not items:
             await chat.send_message("📷 עוד לא נשלחו תמונות.", reply_markup=STORY_KB)
             return
+        pending = [str(i) for i, it in enumerate(items, 1) if it.get("faces") and it.get("chosen") is None]
+        if pending:
+            await chat.send_message(f"👥 עוד לא בחרת את מי להחליף בתמונות: {', '.join(pending)}.\n"
+                                    "בחר בכפתורים שמתחת לתמונות האלה, ואז לחץ 'סיימתי'.", reply_markup=STORY_KB)
+            return
         context.user_data["step"] = "story_music"
         await chat.send_message(f"{_story_summary(context)}\n\n🎵 להוסיף מוזיקת רקע?", reply_markup=STORY_MUSIC_KB)
     elif action == "back":
@@ -982,6 +1063,7 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
                      workdir: Path | None = None) -> None:
     import story
     chat = update.effective_chat
+    chosen_list = [it.get("chosen") for it in _story_items(context)]
     items = [(it["data"], it["caption"]) for it in _story_items(context)]
     face = context.user_data.get("source")  # סיפור עם החלפת פנים
     context.user_data.clear()
@@ -1006,11 +1088,12 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
                 swapper = await asyncio.to_thread(_load_swapper)
                 src = await asyncio.to_thread(swapper.prepare_source, face)
                 new_items = []
-                for i, (data, caption) in enumerate(items, 1):
+                for i, ((data, caption), chosen) in enumerate(zip(items, chosen_list), 1):
                     if cancel.is_set():
                         raise _Stopped()
                     await status.edit_text(f"🔄 מחליף פנים... תמונה {i}/{len(items)}", reply_markup=STOP_KB)
-                    result = await asyncio.to_thread(swapper.swap_prepared, src, data, enhance, color, remove_glasses)
+                    result = await asyncio.to_thread(swapper.swap_prepared, src, data, enhance, color, remove_glasses,
+                                                     chosen)
                     swapped += result is not None
                     new_items.append((result or data, caption))  # בלי פנים - התמונה נשארת כמו שהיא
                 items = new_items
