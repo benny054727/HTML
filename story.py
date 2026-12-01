@@ -8,6 +8,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 W, H = 720, 1280          # אנכי 9:16
+BAR_H = 320               # פס הכיתוב השחור בתחתית (רבע מהגובה)
+IMG_H = H - BAR_H         # אזור התמונה מעליו
 FPS = 25
 SECONDS = 5               # כמה זמן כל תמונה
 FADE = 0.5                # מעבר בין תמונות (שניות)
@@ -69,22 +71,20 @@ def _wrap(text: str, font, max_w: int, draw) -> list[str]:
     return lines
 
 
-def caption_overlay(text: str, basic: bool = False) -> Image.Image:
-    """שכבה שקופה בגודל הסרטון, עם הכיתוב בתחתית על רקע כהה."""
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+def caption_bar(text: str, basic: bool = False) -> Image.Image:
+    """פס שחור בתחתית הסרטון, עם הכיתוב בלבן במרכזו (לא מכסה את התמונה)."""
+    img = Image.new("RGB", (W, BAR_H), (0, 0, 0))
     text = " ".join(text.split())
     if not text:
         return img
     font = _font(basic=basic)
     d = ImageDraw.Draw(img)
-    lines = _wrap(text, font, W - 120, d)
-    rtl = any("֐" <= c <= "׿" for c in text)
+    lines = _wrap(text, font, W - 80, d)
+    rtl = any("\u0590" <= c <= "\u05ff" for c in text)
     line_h = int(FONT_SIZE * 1.35)
-    box_h = line_h * len(lines) + 40
-    top = H - 170 - box_h
-    d.rounded_rectangle([30, top, W - 30, top + box_h], radius=24, fill=(0, 0, 0, 150))
+    top = (BAR_H - line_h * len(lines)) // 2 + 4  # ממורכז אנכית בפס
     for i, line in enumerate(lines):
-        y = top + 20 + i * line_h
+        y = top + i * line_h
         if rtl and (basic or not HAS_RAQM):
             d.text((W // 2, y), visual_rtl(line), font=font, fill="white", anchor="ma")
         elif rtl:
@@ -97,8 +97,8 @@ def caption_overlay(text: str, basic: bool = False) -> Image.Image:
 # ---------- תמונה -> שקופית אנכית ----------
 
 def slide(data: bytes) -> Image.Image:
-    """התמונה במרכז, והרקע מאחוריה - אותה תמונה מטושטשת (בלי פסים שחורים)."""
-    sw, sh = int(W * ZOOM_SRC), int(H * ZOOM_SRC)
+    """התמונה במרכז אזור התמונה, והרקע מאחוריה - אותה תמונה מטושטשת (בלי פסים שחורים)."""
+    sw, sh = int(W * ZOOM_SRC), int(IMG_H * ZOOM_SRC)
     img = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGB")
     bg = ImageOps.fit(img, (sw, sh)).filter(ImageFilter.GaussianBlur(40))
     bg = Image.blend(bg, Image.new("RGB", bg.size, (0, 0, 0)), 0.45)
@@ -122,7 +122,7 @@ def _frame(src: Image.Image, t: float, zoom_in: bool) -> Image.Image:
     cw, ch = sw / ZOOM_SRC / z * ZOOM_SRC, sh / ZOOM_SRC / z * ZOOM_SRC  # גודל האזור שרואים (בפיקסלי המקור)
     x0, y0 = (sw - cw) / 2, (sh - ch) / 2
     # מיפוי אפיני מפריים היעד (W x H) לאזור במקור - עם שברי פיקסל
-    return src.transform((W, H), Image.AFFINE, (cw / W, 0, x0, 0, ch / H, y0), resample=Image.BILINEAR)
+    return src.transform((W, IMG_H), Image.AFFINE, (cw / W, 0, x0, 0, ch / IMG_H, y0), resample=Image.BILINEAR)
 
 
 def make_story(items: list[tuple[bytes, str]], out: Path, workdir: Path, music: Path | None = None,
@@ -138,13 +138,14 @@ def make_story(items: list[tuple[bytes, str]], out: Path, workdir: Path, music: 
     total = total_frames / FPS
 
     srcs = [slide(data) for data, _ in items]
-    caps = [caption_overlay(text) for _, text in items]
+    bars = [caption_bar(text) for _, text in items]
 
     def render(i: int, k: int) -> Image.Image:
-        """פריים k (0..per-1) של תמונה i, עם הכיתוב שלה."""
-        frame = _frame(srcs[i], k / max(per - 1, 1), zoom_in=(i % 2 == 0)).convert("RGBA")
-        frame.alpha_composite(caps[i])
-        return frame.convert("RGB")
+        """פריים k (0..per-1) של תמונה i: התמונה למעלה (עם זום), ופס הכיתוב קבוע למטה."""
+        frame = Image.new("RGB", (W, H))
+        frame.paste(_frame(srcs[i], k / max(per - 1, 1), zoom_in=(i % 2 == 0)), (0, 0))
+        frame.paste(bars[i], (0, IMG_H))
+        return frame
 
     args = ["ffmpeg", "-v", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
