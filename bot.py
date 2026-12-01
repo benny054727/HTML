@@ -140,6 +140,7 @@ def home_keyboard(context) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
         [btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
+        [btn("📖 סיפור בסרטון", "go:story")],
         [btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
          btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
         [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
@@ -183,6 +184,10 @@ def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
 
 HELP_TEXT = (
     "❓ איך משתמשים:\n\n"
+    "📖 סיפור בסרטון:\n"
+    "1. לוחצים 'סיפור בסרטון'\n"
+    "2. שולחים תמונות - לכל תמונה שורה בכיתוב (או בהודעה מיד אחריה)\n"
+    "3. לוחצים 'סיימתי', ובוחרים אם להוסיף מוזיקה\n\n"
     "🌸 הפוך לאנימה:\n"
     "1. לוחצים 'הפוך לאנימה' ובוחרים סגנון\n"
     "2. שולחים תמונה או סרטון\n\n"
@@ -388,6 +393,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text != HOME_TEXT and context.user_data.get("step") == "aiprompt":
         await on_ai_prompt(update, context, text)
         return
+    if text != HOME_TEXT and context.user_data.get("step") == "story":
+        await story_caption(update, context, text)
+        return
     if text != HOME_TEXT and context.user_data.get("step"):
         await update.message.reply_text("📎 מחכה לקובץ. לביטול:", reply_markup=CANCEL_KB)
         return
@@ -544,6 +552,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "home":
         await show_home(update, context, edit=True)
+    elif data == "go:story":
+        await story_start(update, context)
+    elif data.startswith("story:"):
+        await story_button(update, context, data[6:])
     elif data == "go:anime":
         await show_anime_styles(update, context)
     elif data.startswith("anime:"):
@@ -618,6 +630,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if step == "anime":
         await anime_photo(update, context)
+        return
+
+    if step == "story":
+        await story_photo(update, context)
+        return
+
+    if step == "story_music":
+        await msg.reply_text("🎵 עכשיו צריך לשלוח קובץ שמע (או ללחוץ 'בלי מוזיקה').", reply_markup=STORY_MUSIC_KB)
         return
 
     if step == "video":
@@ -753,6 +773,177 @@ async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene
         else:
             log.exception("יצירה עם AI נכשלה")
             await status.edit_text("❌ משהו השתבש ביצירה (אולי חסר זיכרון). נסה שוב.", reply_markup=AI_AGAIN_KB)
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+# ---------- סיפור בסרטון ----------
+
+STORY_KB = InlineKeyboardMarkup([[btn("🎬 סיימתי - צור סרטון", "story:done")],
+                                 [btn("↩️ מחק אחרונה", "story:undo"), btn("❌ ביטול", "cancel")]])
+STORY_MUSIC_KB = InlineKeyboardMarkup([[btn("🎵 הוסף מוזיקה", "story:music"), btn("🎬 בלי מוזיקה", "story:nomusic")],
+                                       [btn("↩️ חזרה לתמונות", "story:back")]])
+STORY_RESULT_KB = InlineKeyboardMarkup([[btn("📖 סיפור חדש", "go:story"), btn("🏠 תפריט ראשי", "home")]])
+
+
+def _story_items(context) -> list[dict]:
+    # לפי מספר ההודעה: גם תמונות שנשלחו יחד כאלבום נשארות בסדר הנכון
+    return sorted(context.user_data.get("story", []), key=lambda it: it["mid"])
+
+
+def _story_summary(context) -> str:
+    items = _story_items(context)
+    lines = [f"{i}. {it['caption'] or '(בלי שורה)'}" for i, it in enumerate(items, 1)]
+    return "📖 הסיפור עד עכשיו:\n" + "\n".join(lines[-10:]) + (f"\n... (סה\"כ {len(items)})" if len(items) > 10 else "")
+
+
+async def story_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import story
+    context.user_data.clear()
+    _drop_video_job(context)
+    context.user_data.update(step="story", story=[])
+    await update.effective_chat.send_message(
+        "📖 סיפור בסרטון\n\n"
+        "שלח תמונות אחת אחרי השנייה (עד {}). לכל תמונה:\n"
+        "• כתוב את השורה בכיתוב של התמונה, או\n"
+        "• שלח את השורה בהודעה מיד אחרי התמונה.\n\n"
+        "כל תמונה תופיע {} שניות, בסרטון אנכי. כשתסיים - לחץ 'סיימתי'.".format(story.MAX_PHOTOS, story.SECONDS),
+        reply_markup=CANCEL_KB)
+
+
+async def story_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import story
+    msg = update.message
+    items = context.user_data.setdefault("story", [])
+    if len(items) >= story.MAX_PHOTOS:
+        await msg.reply_text(f"📖 אפשר עד {story.MAX_PHOTOS} תמונות. לחץ 'סיימתי'.", reply_markup=STORY_KB)
+        return
+    items.append({"mid": msg.message_id, "data": await _download(update), "caption": (msg.caption or "").strip()})
+    n = len(items)
+    if msg.caption:
+        text = f"✅ תמונה {n}: {msg.caption.strip()}\n\nשלח את התמונה הבאה, או לחץ 'סיימתי'."
+    else:
+        text = f"✅ תמונה {n} נשמרה.\n✏️ כתוב עכשיו שורה לתמונה הזו (או שלח את התמונה הבאה)."
+    await msg.reply_text(text, reply_markup=STORY_KB)
+
+
+async def story_caption(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    items = _story_items(context)
+    if not items:
+        await update.message.reply_text("📷 קודם שלח תמונה, ואז את השורה שלה.", reply_markup=CANCEL_KB)
+        return
+    if len(text) > 200:
+        await update.message.reply_text("✏️ השורה ארוכה מדי (עד 200 תווים). נסה קצרה יותר.", reply_markup=STORY_KB)
+        return
+    items[-1]["caption"] = text  # השורה שייכת לתמונה האחרונה
+    await update.message.reply_text(f"✏️ תמונה {len(items)}: {text}\n\nשלח את התמונה הבאה, או לחץ 'סיימתי'.",
+                                    reply_markup=STORY_KB)
+
+
+async def story_button(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str) -> None:
+    query = update.callback_query
+    chat = update.effective_chat
+    step = context.user_data.get("step")
+    if step not in ("story", "story_music"):
+        await chat.send_message("⏳ פג תוקף. להתחלה מחדש:", reply_markup=STORY_RESULT_KB)
+        return
+    items = _story_items(context)
+    if action == "undo":
+        if items:
+            context.user_data["story"].remove(items[-1])
+        await chat.send_message(_story_summary(context) if len(items) > 1 else "↩️ נמחקה. שלח תמונה.",
+                                reply_markup=STORY_KB)
+    elif action == "done":
+        if not items:
+            await chat.send_message("📷 עוד לא נשלחו תמונות.", reply_markup=STORY_KB)
+            return
+        context.user_data["step"] = "story_music"
+        await chat.send_message(f"{_story_summary(context)}\n\n🎵 להוסיף מוזיקת רקע?", reply_markup=STORY_MUSIC_KB)
+    elif action == "back":
+        context.user_data["step"] = "story"
+        await chat.send_message("📷 אפשר להמשיך לשלוח תמונות.", reply_markup=STORY_KB)
+    elif action == "music":
+        await chat.send_message("🎵 שלח עכשיו קובץ שמע (שיר, הקלטה או הודעה קולית, עד 20MB).",
+                                reply_markup=STORY_MUSIC_KB)
+    elif action == "nomusic":
+        await story_make(update, context, None)
+
+
+async def on_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.message
+    if context.user_data.get("step") != "story_music":
+        await msg.reply_text("🎵 קבצי שמע משמשים רק למוזיקה בסיפור בסרטון.", reply_markup=home_keyboard(context))
+        return
+    media = msg.audio or msg.voice or msg.document
+    if media.file_size and media.file_size > TG_DOWNLOAD_LIMIT:
+        await msg.reply_text("😕 הקובץ גדול מדי (עד 20MB).", reply_markup=STORY_MUSIC_KB)
+        return
+    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))
+    path = workdir / "music"
+    await (await media.get_file()).download_to_drive(path)
+    await story_make(update, context, path, workdir)
+
+
+async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: Path | None,
+                     workdir: Path | None = None) -> None:
+    import story
+    chat = update.effective_chat
+    items = [(it["data"], it["caption"]) for it in _story_items(context)]
+    context.user_data.clear()
+    workdir = workdir or Path(tempfile.mkdtemp(prefix="swapvideo_"))  # מתנקה אוטומטית בהפעלה
+    out = workdir / "story.mp4"
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
+    _active_cancels.add(cancel)
+    status = await chat.send_message(f"🎬 יוצר את הסרטון מ-{len(items)} תמונות...", reply_markup=STOP_KB)
+    try:
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            loop = asyncio.get_running_loop()
+            last, pending = [0.0, -1], []
+
+            def progress(frac: float) -> None:
+                now, pct = time.monotonic(), min(99, int(frac * 100))
+                if cancel.is_set() or now - last[0] < 4 or pct == last[1]:
+                    return
+                last[0], last[1] = now, pct
+                pending.append(asyncio.run_coroutine_threadsafe(
+                    status.edit_text(f"🎬 יוצר את הסרטון... {pct}%", reply_markup=STOP_KB), loop))
+
+            try:
+                total = await asyncio.to_thread(story.make_story, items, out, workdir, music, story.SECONDS,
+                                                progress, cancel)
+            except Exception:
+                await _flush(pending)
+                raise
+            except BaseException:
+                cancel.set()
+                for f in pending:
+                    f.cancel()
+                raise
+            await _flush(pending)
+        if out.stat().st_size > TG_UPLOAD_LIMIT:
+            await status.edit_text("😕 הסרטון יצא גדול מ-50MB. נסה פחות תמונות.", reply_markup=STORY_RESULT_KB)
+            return
+        await status.edit_text("📤 שולח...")
+        with out.open("rb") as f:
+            await chat.send_video(f, caption=f"📖 הנה הסיפור! ({len(items)} תמונות, {total:.0f} שניות)",
+                                  supports_streaming=True, read_timeout=300, write_timeout=300,
+                                  reply_markup=STORY_RESULT_KB)
+        await status.delete()
+    except Exception as e:
+        if type(e).__name__ in ("Cancelled", "_Stopped"):
+            await status.edit_text("⛔ נעצר.", reply_markup=STORY_RESULT_KB)
+        else:
+            log.exception("יצירת סיפור נכשלה")
+            hint = " (אולי קובץ השמע לא נתמך)" if music else ""
+            await status.edit_text(f"❌ משהו השתבש ביצירת הסרטון{hint}. נסה שוב.", reply_markup=STORY_RESULT_KB)
     finally:
         _active_cancels.discard(cancel)
         if context.chat_data.get("video_cancel") is cancel:
@@ -1113,6 +1304,7 @@ COMMANDS = [
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
     BotCommand("ai", "יצירת תמונה עם AI"),
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
+    BotCommand("story", "סיפור בסרטון מכמה תמונות"),
     BotCommand("enhance", "בחירת חידוד פנים"),
     BotCommand("color", "העברת צבע עור (0-100)"),
     BotCommand("videomode", "מצב סרטונים: מהיר/איכותי"),
@@ -1188,6 +1380,7 @@ def main() -> None:
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
     app.add_handler(CommandHandler("ai", ai_cmd))
     app.add_handler(CommandHandler("anime", show_anime_styles))
+    app.add_handler(CommandHandler("story", story_start))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CommandHandler("enhance", enhance_cmd))
     app.add_handler(CommandHandler("color", color_cmd))
@@ -1197,6 +1390,7 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
     app.add_handler(MessageHandler(
         filters.VIDEO | filters.VIDEO_NOTE | filters.ANIMATION | filters.Document.VIDEO, on_video))
+    app.add_handler(MessageHandler(filters.AUDIO | filters.VOICE | filters.Document.AUDIO, on_audio))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
     log.info("הבוט רץ! לעצירה: Ctrl+C")
