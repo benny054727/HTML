@@ -3,8 +3,9 @@
 המודל יורד פעם אחת עם:  python gen_test.py run
 """
 
-import multiprocessing as mp
 import re
+import subprocess
+import sys
 import time
 from io import BytesIO
 from pathlib import Path
@@ -73,22 +74,23 @@ def model_ready() -> bool:
     return (MODEL_DIR / "unet").is_dir() and (MODEL_DIR / "vae_decoder").is_dir()
 
 
-def _child(root: str, prompt: str, seed: int, out: str) -> None:
-    gen_test.generate(Path(root), prompt, None, seed, Path(out))
-
-
 def _run_generation(prompt: str, seed: int, out: Path, cancel=None) -> None:
-    """מריץ את היצירה בתהליך נפרד: כל הזיכרון שלו (~4GB) חוזר לטלפון כשהוא נגמר, ואפשר לעצור אותו."""
-    p = mp.get_context("spawn").Process(target=_child, args=(str(MODEL_DIR), prompt, seed, str(out)))
-    p.start()
-    while p.is_alive():
-        p.join(0.5)
-        if cancel is not None and cancel.is_set():
+    """מריץ את היצירה כתוכנית נפרדת (gen_test.py): כל הזיכרון שלה (~4GB) חוזר לטלפון כשהיא נגמרת,
+    ואפשר לעצור אותה באמצע."""
+    cmd = [sys.executable, str(Path(gen_test.__file__)), "_gen", str(MODEL_DIR), str(seed), str(out), prompt]
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    while p.poll() is None:
+        try:
+            p.wait(0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        if cancel is not None and cancel.is_set() and p.poll() is None:
             p.terminate()
-            p.join()
+            p.wait()
             raise Cancelled()
-    if p.exitcode != 0:
-        raise RuntimeError(f"generation failed (exit code {p.exitcode}) - maybe out of memory")
+    if p.returncode != 0 or not out.exists():
+        err = p.stderr.read().decode(errors="replace")[-300:]
+        raise RuntimeError(f"generation failed (exit code {p.returncode}) - maybe out of memory: {err}")
 
 
 def ai_label(img: Image.Image) -> Image.Image:

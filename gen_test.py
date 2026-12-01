@@ -502,5 +502,7 @@ if __name__ == "__main__":
         run(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "face":
         face(sys.argv[2:])
+    elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
+        generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:
         print(__doc__)
