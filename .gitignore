@@ -7,3 +7,5 @@ access.json
 access.tmp
 bot.pid
 bot.log.1
+gen_models/
+gen_test.png
