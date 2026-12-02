@@ -28,7 +28,8 @@ class Cancelled(Exception):
 # אם ל-Pillow יש raqm - הוא מסדר עברית לבד. אחרת (למשל ב-Termux) מסדרים בעצמנו.
 
 HAS_RAQM = features.check("raqm")
-_LTR_RUN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9:.,/'@#%+\-]*[A-Za-z0-9])?")
+_LTR_WORD = r"[A-Za-z0-9](?:[A-Za-z0-9:.,/'@#%+\-]*[A-Za-z0-9])?"
+_LTR_RUN = re.compile(_LTR_WORD + r"(?:[ ,.!?:;'\-]+" + _LTR_WORD + r")*")  # כמה מילים באנגלית ברצף נשארות יחד
 _MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
 
 
