@@ -21,7 +21,8 @@ _anime = None  # הפיכה לאנימה - נטען רק כשצריך
 # ---------- יצירה עם AI ----------
 
 AI_PROMPT_TEXT = (
-    "✅ קיבלתי.\n\n2️⃣ עכשיו כתוב באנגלית מה אתה רוצה בתמונה. למשל:\n"
+    "✅ קיבלתי.\n\n2️⃣ עכשיו כתוב מה אתה רוצה בתמונה (בעברית או באנגלית). למשל:\n"
+    "• על חוף הים בשקיעה\n"
     "• on a beach at sunset\n"
     "• as an astronaut on the moon\n"
     "• in a suit at a wedding\n"
@@ -35,14 +36,27 @@ AI_AGAIN_KB = InlineKeyboardMarkup([[btn("🔁 תיאור אחר", "ai:again"), 
 async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str) -> None:
     msg = update.message
     import aigen  # נטען רק כשצריך
+    import translate
 
-    if any("\u0590" <= c <= "\u05ff" for c in scene):
-        await msg.reply_text("✏️ בינתיים צריך לכתוב את התיאור באנגלית (המודל לא מבין עברית). נסה שוב:",
-                             reply_markup=CANCEL_KB)
-        return
     if len(scene) > 300:
         await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
         return
+    if translate.has_hebrew(scene):  # מודל היצירה מבין רק אנגלית - מתרגמים כאן בטלפון
+        if not translate.model_ready():
+            await msg.reply_text(
+                "✏️ מודל התרגום עוד לא הורד, אז בינתיים צריך לכתוב באנגלית. נסה שוב:\n\n"
+                "(להורדה ב-Termux, פקודה אחת בכל פעם:\n./stop.sh\npython translate.py get\n./run.sh --background)",
+                reply_markup=CANCEL_KB)
+            return
+        status = await msg.reply_text("🔤 מתרגם לאנגלית...")
+        try:
+            english = await asyncio.to_thread(translate.translate, scene)
+        except Exception:
+            log.exception("תרגום נכשל")
+            await status.edit_text("😕 התרגום נכשל. נסה שוב, או כתוב את התיאור באנגלית:", reply_markup=CANCEL_KB)
+            return
+        await status.edit_text(f"🔤 תרגמתי: {english}")
+        scene = english
     if aigen.blocked(scene):
         await msg.reply_text("😕 את התיאור הזה אני לא יוצר עם פנים של אדם אמיתי. נסה תיאור אחר:",
                              reply_markup=CANCEL_KB)

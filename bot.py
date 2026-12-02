@@ -138,7 +138,7 @@ HELP_TEXT = (
     "🎨 יצירה עם AI:\n"
     "1. 🎨 יצירה וסגנון ← 'יצירה עם AI'\n"
     "2. שולחים תמונה של הפנים\n"
-    "3. כותבים באנגלית מה רוצים, למשל: on a beach at sunset\n"
+    "3. כותבים מה רוצים (עברית או אנגלית), למשל: על חוף הים בשקיעה\n"
     "הבוט יוצר תמונה ושם בה את הפנים (כ-1-2 דקות, הכל בטלפון).\n\n"
     "📸 החלפה בתמונה:\n"
     "1. 🔄 החלפת פנים ← 'החלפה בתמונה'\n"
@@ -629,7 +629,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if step == "aiprompt":
-        await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
+        await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (בעברית או באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
         return
 
     if step == "anime":

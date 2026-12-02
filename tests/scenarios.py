@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import fakes
-from harness import OWNER, Harness, User, temp_dirs
+from harness import Harness, User, temp_dirs
 
 STRANGER, FRIEND = User(222, "Stranger", "stranger1"), User(333, "Friend")
 
@@ -26,6 +26,7 @@ class Env:
         self.music = fakes.audio(work / "music.mp3")
         self.video = fakes.video(work / "clip.mp4")
         self.sd = fakes.sd_model(work / "sd") if fakes.has_onnx() else None
+        self.tr = fakes.marian_model(work / "tr") if fakes.has_onnx() else None
 
     def photo(self, name: str) -> Path:
         return self.photos / name
@@ -193,7 +194,11 @@ async def ai_checks(h: Harness, env: Env) -> None:
     h.section("start");                 await h.press("go:ai")
     h.section("photo of the face");     await h.photo(env.p[0])
     h.section("photo instead of text"); await h.photo(env.p[1])
-    h.section("hebrew");                await h.say("על חוף הים")
+    import translate
+    old_dir = translate.MODEL_DIR
+    translate.MODEL_DIR = env.work / "no_translate_model"
+    translate.INFO = translate.MODEL_DIR / "info.json"
+    h.section("hebrew, no translation model"); await h.say("על חוף הים")
     h.section("too long");              await h.say("a" * 301)
     h.section("blocked");               await h.say("naked on a beach")
     h.state()
@@ -202,6 +207,40 @@ async def ai_checks(h: Harness, env: Env) -> None:
     h.section("2nd start shows the saved face"); await h.press("go:ai")
     h.section("use it");                await h.press("src:last", "photo")
     h.state()
+    if env.tr is None:
+        h.section("(fake translation model needs the onnx library - skipped)")
+        return
+    import aigen
+    translate.MODEL_DIR, translate.INFO = env.tr, env.tr / "info.json"
+    real_create, real_translate = aigen.create, translate.translate
+
+    def no_model(*_a, **_k):
+        raise aigen.ModelMissing()
+
+    import flow_create
+    real_loader = flow_create._load_swapper
+    aigen.create = no_model  # בלי ליצור באמת ובלי מודלי פנים - בודקים רק את התרגום
+    flow_create._load_swapper = lambda: None
+    try:
+        h.section("hebrew -> translated (then: generation model missing)"); await h.say("על חוף הים בשקיעה")
+        await h.press("ai:again")
+        h.section("english -> no translation"); await h.say("on a beach")
+        await h.press("ai:again")
+        h.section("hebrew + english mixed"); await h.say("אני על חוף הים, sunset")
+        await h.press("ai:again")
+        translate.translate = lambda text, cancel=None: "naked on a beach"
+        h.section("blocked after translation"); await h.say("משהו אסור")
+        h.state()
+
+        def broken(text, cancel=None):
+            raise translate.TranslateError("test")
+        translate.translate = broken
+        h.section("translation failed"); await h.say("על חוף הים")
+        h.state()
+    finally:
+        aigen.create, translate.translate = real_create, real_translate
+        flow_create._load_swapper = real_loader
+        translate.MODEL_DIR, translate.INFO = old_dir, old_dir / "info.json"
 
 
 async def style_3d(h: Harness, env: Env) -> None:

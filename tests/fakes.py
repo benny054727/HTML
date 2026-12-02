@@ -120,3 +120,103 @@ def has_onnx() -> bool:
         return True
     except ImportError:
         return False
+
+
+def _pb_varint(n: int) -> bytes:
+    out = b""
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _pb_field(num: int, data: bytes) -> bytes:
+    return _pb_varint(num << 3 | 2) + _pb_varint(len(data)) + data
+
+
+def _spm(pieces: list[tuple[str, float, int]]) -> bytes:
+    """קובץ SentencePiece מינימלי (רק רשימת החלקים)."""
+    import struct
+    out = b""
+    for piece, score, kind in pieces:
+        sp = _pb_field(1, piece.encode()) + _pb_varint(2 << 3 | 5) + struct.pack("<f", score) + _pb_varint(3 << 3) \
+            + _pb_varint(kind)
+        out += _pb_field(1, sp)
+    return out
+
+
+TRANSLATION = "on the beach at sunset"  # מה שמודל התרגום המזויף תמיד מחזיר
+
+
+def marian_model(root: Path, merged: bool = False) -> Path:
+    """מודל תרגום מזויף זעיר, באותו מבנה כמו OPUS-MT (encoder/decoder ONNX + source.spm + vocab.json).
+    הוא תמיד "מתרגם" ל-TRANSLATION. merged=True: מפענח עם past_key_values, כמו בחלק מהגרסאות."""
+    from onnx import TensorProto as T
+    from onnx import helper as H
+    from onnx import numpy_helper as N
+
+    heb = [chr(c) for c in range(0x05D0, 0x05EB)]
+    src = [("<unk>", 0, 2), ("<s>", 0, 3), ("</s>", 0, 3), ("▁", -2.0, 1)] + [(c, -3.0, 1) for c in heb] \
+        + [("▁" + c, -2.5, 1) for c in heb]
+    out_words = ["▁" + w for w in TRANSLATION.split()]
+    vocab = {"</s>": 0, "<unk>": 1}
+    for p, _, kind in src:
+        if kind == 1:
+            vocab.setdefault(p, len(vocab))
+    for w in out_words:
+        vocab.setdefault(w, len(vocab))
+    pad = vocab["<pad>"] = len(vocab)
+    size = len(vocab)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "source.spm").write_bytes(_spm(src))
+    (root / "vocab.json").write_text(json.dumps(vocab, ensure_ascii=False), encoding="utf-8")
+    (root / "config.json").write_text(json.dumps({"eos_token_id": 0, "pad_token_id": pad, "decoder_start_token_id": pad,
+                                                  "d_model": 8, "decoder_attention_heads": 2}))
+    # encoder: [1,s] -> [1,s,8]
+    _save(H.make_graph(
+        [H.make_node("Gather", ["emb", "input_ids"], ["g"]),
+         H.make_node("Cast", ["attention_mask"], ["m"], to=T.FLOAT),
+         H.make_node("Unsqueeze", ["m", "ax"], ["mu"]),
+         H.make_node("Mul", ["g", "mu"], ["last_hidden_state"])],
+        "enc", [H.make_tensor_value_info("input_ids", T.INT64, [1, "s"]),
+                H.make_tensor_value_info("attention_mask", T.INT64, [1, "s"])],
+        [H.make_tensor_value_info("last_hidden_state", T.FLOAT, [1, "s", 8])],
+        [N.from_array(np.random.default_rng(0).standard_normal((size, 8)).astype(np.float32), "emb"),
+         N.from_array(np.array([2], np.int64), "ax")]), root / "onnx/encoder_model_quantized.onnx")
+    # decoder: next token = chain[last token]: <pad> -> on -> the -> ... -> </s>
+    table = np.full((size, size), -5.0, np.float32)
+    chain = [pad] + [vocab[w] for w in out_words] + [0]
+    for a, b in zip(chain, chain[1:]):
+        table[a, b] = 5.0
+    table[:, pad] = 9.0  # the bot must never pick <pad>
+    nodes = [H.make_node("Gather", ["table", "input_ids"], ["lg"]),
+             H.make_node("ReduceSum", ["encoder_hidden_states"], ["es"], keepdims=0),
+             H.make_node("Mul", ["es", "zero"], ["ez"]),
+             H.make_node("Cast", ["encoder_attention_mask"], ["em"], to=T.FLOAT),
+             H.make_node("ReduceSum", ["em"], ["ems"], keepdims=0),
+             H.make_node("Mul", ["ems", "zero"], ["emz"]),
+             H.make_node("Add", ["ez", "emz"], ["z"]),
+             H.make_node("Add", ["lg", "z"], ["logits"])]
+    inputs = [H.make_tensor_value_info("input_ids", T.INT64, [1, "t"]),
+              H.make_tensor_value_info("encoder_hidden_states", T.FLOAT, [1, "s", 8]),
+              H.make_tensor_value_info("encoder_attention_mask", T.INT64, [1, "s"])]
+    if merged:
+        nodes[-1] = H.make_node("Add", ["lg", "z"], ["l2"])
+        nodes += [H.make_node("Cast", ["use_cache_branch"], ["ub"], to=T.FLOAT),
+                  H.make_node("ReduceSum", ["ub"], ["ubs"], keepdims=0),
+                  H.make_node("Mul", ["ubs", "zero"], ["ubz"])]
+        inputs.append(H.make_tensor_value_info("use_cache_branch", T.BOOL, [1]))
+        for i in range(2):
+            for kind in ("decoder", "encoder"):
+                for kv in ("key", "value"):
+                    inputs.append(H.make_tensor_value_info(f"past_key_values.{i}.{kind}.{kv}", T.FLOAT,
+                                                           [1, 2, f"p{kind}", 4]))
+        nodes += [H.make_node("Add", ["l2", "ubz"], ["logits"])]
+    _save(H.make_graph(nodes, "dec", inputs, [H.make_tensor_value_info("logits", T.FLOAT, [1, "t", size])],
+                       [N.from_array(table, "table"), N.from_array(np.float32(0), "zero")]),
+          root / ("onnx/decoder_model_merged_quantized.onnx" if merged else "onnx/decoder_model_quantized.onnx"))
+    enc = "onnx/encoder_model_quantized.onnx"
+    dec = "onnx/decoder_model_merged_quantized.onnx" if merged else "onnx/decoder_model_quantized.onnx"
+    (root / "info.json").write_text(json.dumps({"repo": "fake", "encoder": enc, "decoder": dec}))
+    return root

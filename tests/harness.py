@@ -3,7 +3,6 @@
 כל תרחיש מייצר "תמליל". run_all.py משווה אותו לתמליל שנשמר קודם (golden) - כך רואים מיד אם משהו השתנה.
 """
 
-import asyncio
 import hashlib
 import itertools
 import json
