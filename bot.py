@@ -138,17 +138,34 @@ BACK_HOME_KB = InlineKeyboardMarkup([[btn("🏠 תפריט ראשי", "home")]])
 
 
 def home_keyboard(context) -> InlineKeyboardMarkup:
+    """התפריט הראשי: 4 קבוצות + עזרה. כל קבוצה פותחת תת-תפריט באותה הודעה."""
     return InlineKeyboardMarkup([
-        [btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
-        [btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
-        [btn("📖 סיפור בסרטון", "go:story"), btn("💬 סיפור בהודעות", "go:chat")],
-        [btn("🧸 תמונה ל-3D", "go:3d")],
-        [btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
-         btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
-        [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
-         btn(f"👓 איכות: {GLASSES_SHORT[_glasses(context)]}", "menu:glasses")],
+        [btn("🔄 החלפת פנים", "grp:swap"), btn("🎨 יצירה וסגנון", "grp:create")],
+        [btn("📖 סיפורים", "grp:stories"), btn("⚙️ הגדרות", "grp:settings")],
         [btn("❓ עזרה", "help")],
     ])
+
+
+def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
+    """תת-תפריט של קבוצה מהתפריט הראשי."""
+    back = [btn("⬅️ חזרה", "home")]
+    if name == "swap":
+        text = "🔄 החלפת פנים - במה?"
+        rows = [[btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")]]
+    elif name == "create":
+        text = "🎨 יצירה וסגנון - מה לעשות?"
+        rows = [[btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
+                [btn("🧸 תמונה ל-3D", "go:3d")]]
+    elif name == "stories":
+        text = "📖 סיפורים - איזה סוג?"
+        rows = [[btn("📖 סיפור בסרטון", "go:story"), btn("💬 סיפור בהודעות", "go:chat")]]
+    else:
+        text = "⚙️ הגדרות (לחץ כדי לשנות):"
+        rows = [[btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
+                 btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
+                [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
+                 btn(f"👓 איכות: {GLASSES_SHORT[_glasses(context)]}", "menu:glasses")]]
+    return text, InlineKeyboardMarkup(rows + [back])
 
 
 def after_result_kb(kind: str) -> InlineKeyboardMarkup:
@@ -160,7 +177,7 @@ def _mark(selected: bool, text: str) -> str:
 
 
 def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
-    back = [btn("⬅️ חזרה", "home")]
+    back = [btn("⬅️ חזרה להגדרות", "grp:settings"), btn("🏠 תפריט ראשי", "home")]
     if which == "enhance":
         cur = _enhance(context)
         rows = [[btn(_mark(k == cur, v), f"set:enhance:{k}")] for k, v in ENHANCE_INFO.items()]
@@ -187,31 +204,31 @@ def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
 HELP_TEXT = (
     "❓ איך משתמשים:\n\n"
     "📖 סיפור בסרטון:\n"
-    "1. לוחצים 'סיפור בסרטון'\n"
+    "1. 📖 סיפורים ← 'סיפור בסרטון'\n"
     "2. שולחים תמונות - לכל תמונה שורה בכיתוב (או בהודעה מיד אחריה)\n"
     "3. לוחצים 'סיימתי', ובוחרים אם להוסיף מוזיקה\n\n"
     "💬 סיפור בהודעות:\n"
-    "1. לוחצים 'סיפור בהודעות', כותבים שני שמות, ובוחרים של מי הפנים להחלפה (או בלי)\n"
+    "1. 📖 סיפורים ← 'סיפור בהודעות', כותבים שני שמות, ובוחרים של מי הפנים להחלפה (או בלי)\n"
     "2. שולחים הודעות (טקסט או תמונות). הכפתורים קובעים מי שולח את ההודעה הבאה\n"
     "3. 'סיימתי' - ומקבלים סרטון של שיחה, שבו כל תמונה מוצגת גם בגדול\n\n"
     "🧸 תמונה ל-3D:\n"
-    "1. לוחצים 'תמונה ל-3D'\n"
+    "1. 🎨 יצירה וסגנון ← 'תמונה ל-3D'\n"
     "2. שולחים תמונה - הבוט מצייר אותה בסגנון 3D, כולל הרקע (כ-3-6 דקות)\n"
     "3. לא אהבת? 'פחות 3D' = יותר דומה למקור, 'יותר 3D' = יותר מצויר\n\n"
     "🌸 הפוך לאנימה:\n"
-    "1. לוחצים 'הפוך לאנימה' ובוחרים סגנון\n"
+    "1. 🎨 יצירה וסגנון ← 'הפוך לאנימה', ובוחרים סגנון\n"
     "2. שולחים תמונה או סרטון\n\n"
     "🎨 יצירה עם AI:\n"
-    "1. לוחצים 'יצירה עם AI'\n"
+    "1. 🎨 יצירה וסגנון ← 'יצירה עם AI'\n"
     "2. שולחים תמונה של הפנים\n"
     "3. כותבים באנגלית מה רוצים, למשל: on a beach at sunset\n"
     "הבוט יוצר תמונה ושם בה את הפנים (כ-1-2 דקות, הכל בטלפון).\n\n"
     "📸 החלפה בתמונה:\n"
-    "1. לוחצים 'החלפה בתמונה'\n"
+    "1. 🔄 החלפת פנים ← 'החלפה בתמונה'\n"
     "2. שולחים תמונה מקורית - ממנה נלקחות הפנים\n"
     "3. שולחים תמונת יעד - אליה מועברות הפנים\n\n"
     "🎬 החלפה בסרטון:\n"
-    "1. לוחצים 'החלפה בסרטון'\n"
+    "1. 🔄 החלפת פנים ← 'החלפה בסרטון'\n"
     "2. שולחים תמונה מקורית\n"
     "3. שולחים סרטון (עד 20MB, נחתך ל-15 שניות)\n"
     "4. מקבלים תצוגה מקדימה של פריים אחד - ולוחצים 'המשך' או 'בטל'\n"
@@ -636,9 +653,18 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await run_3d(update, context, last["photo"], style3d.clamp(last["strength"] + delta))
     elif data.startswith("go:"):
         await begin_flow(update, context, data[3:])
+    elif data.startswith("grp:"):
+        text, kb = group_menu(context, data[4:])
+        try:
+            await query.edit_message_text(text, reply_markup=kb)
+        except BadRequest:  # הודעה עם תמונה/סרטון - שולחים חדשה
+            await update.effective_chat.send_message(text, reply_markup=kb)
     elif data.startswith("menu:"):
         text, kb = settings_menu(context, data[5:])
-        await query.edit_message_text(text, reply_markup=kb)
+        try:
+            await query.edit_message_text(text, reply_markup=kb)
+        except BadRequest:
+            await update.effective_chat.send_message(text, reply_markup=kb)
     elif data.startswith("set:"):
         _, key, value = data.split(":", 2)
         if key == "enhance" and value in ENHANCE_INFO:
