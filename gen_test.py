@@ -13,6 +13,10 @@ Turn YOUR photo into real anime style (MeinaMix, ~2.1GB download, a few minutes 
     python gen_test.py anime selfie.jpg
     python gen_test.py anime selfie.jpg --strength 0.6 --steps 20
 
+Turn YOUR photo into a 3D cartoon (SD-Turbo, ~100MB extra download, 3 strengths side by side):
+    python gen_test.py 3d selfie.jpg
+    python gen_test.py 3d selfie.jpg --strengths 0.5,0.6 --steps 3
+
 Step 2 - download one model and generate ONE test image (prompt in English):
     python gen_test.py run
     python gen_test.py run "an astronaut riding a horse on the moon"
@@ -546,6 +550,131 @@ def anime_cmd(args: list[str]) -> None:
     print("Saved: gen_anime.png  ->  cp gen_anime.png ~/storage/downloads/")
 
 
+# ---------------------------------------------------------------- photo -> 3D cartoon (SD-Turbo img2img)
+
+STYLE_3D_PROMPT = ("3d animated movie character, cute 3d cartoon style, smooth stylized skin, big expressive eyes, "
+                   "soft studio lighting, vibrant colors, highly detailed 3d render, fully clothed")
+STRENGTHS_3D = (0.4, 0.55, 0.7)
+
+
+def turbo_img2img(root: Path, photo: Path, strengths, prompt: str = STYLE_3D_PROMPT, steps: int = 2,
+                  seed: int = 42, size: int = 512) -> list:
+    """Redraws the photo with SD-Turbo in a style: encode -> add noise -> few denoise steps.
+
+    strength 0..1 = how much is redrawn (low: close to the photo, high: more style, less likeness).
+    Returns one PIL image per strength. Each model is loaded once and freed before the next.
+    """
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    sched = read_json(root / "scheduler/scheduler_config.json")
+    ac = alphas_cumprod(sched)
+    pred = sched.get("prediction_type", "epsilon")
+    t_all = time.time()
+
+    # the photo, square 512 (SD-Turbo's size). Crop keeps the upper part, where the face usually is
+    img = ImageOps.fit(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"), (size, size),
+                       Image.LANCZOS, centering=(0.5, 0.35))
+    print(f"Photo {size}x{size}, strengths {list(strengths)}, {steps} steps each")
+
+    # 1. prompt -> embeddings (SD-Turbo needs no negative prompt / guidance)
+    t = time.time()
+    tok_cfg = read_json(root / "tokenizer/tokenizer_config.json")
+    pad = tok_cfg.get("pad_token")
+    pad = pad.get("content") if isinstance(pad, dict) else pad
+    enc = session(find_onnx(root, "text_encoder"))
+    inp = enc.get_inputs()[0]
+    if pad is None:
+        pad = "!" if enc.get_outputs()[0].shape[-1] == 1024 else "<|endoftext|>"
+    ids = np.array([ClipTokenizer()(prompt, 0 if pad == "!" else ClipTokenizer.EOS)], dtype=np_dtype(inp.type))
+    cond = enc.run(None, {inp.name: ids})[0]
+    del enc
+    gc.collect()
+    print(f"  text encoder: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 2. photo -> latents
+    t = time.time()
+    venc = session(find_onnx(root, "vae_encoder"))
+    vin = venc.get_inputs()[0]
+    x = (np.asarray(img, np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
+    scale = read_json(root / "vae_decoder/config.json").get("scaling_factor", 0.18215)
+    latents0 = venc.run(None, {vin.name: x.astype(np_dtype(vin.type))})[0].astype(np.float64)
+    latents0 = latents0[:, :4] * scale  # some exports output mean+logvar (8 channels): take the mean
+    del venc
+    gc.collect()
+    print(f"  vae encoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 3. for each strength: add noise, then a few Euler steps
+    t = time.time()
+    unet = session(find_onnx(root, "unet"))
+    ins = {i.name: i for i in unet.get_inputs()}
+    f_dtype, t_dtype = np_dtype(ins["sample"].type), np_dtype(ins["timestep"].type)
+    e = cond.astype(np_dtype(ins["encoder_hidden_states"].type))
+    sig = lambda ts: np.sqrt((1 - ac[ts]) / ac[ts])
+    finals = []
+    for strength in strengths:
+        start = int(round(999 * strength))
+        times = np.linspace(start, 0, steps + 1)[:-1].round().astype(int)
+        rng = np.random.default_rng(seed)
+        x = latents0 + sig(times[0]) * rng.standard_normal(latents0.shape)
+        for i, ts in enumerate(times):
+            sigma = sig(ts)
+            model_in = x / np.sqrt(sigma ** 2 + 1)
+            ts_arr = np.array([ts] if len(ins["timestep"].shape) else ts, dtype=t_dtype)
+            out = unet.run(None, {"sample": model_in.astype(f_dtype), "timestep": ts_arr,
+                                  "encoder_hidden_states": e})[0].astype(np.float64)
+            if pred == "v_prediction":
+                a = ac[ts]
+                x0 = (np.sqrt(a) * model_in - np.sqrt(1 - a) * out) / np.sqrt(a)
+            else:
+                x0 = x - sigma * out
+            x = x0 + sig(times[i + 1]) * (x - x0) / sigma if i < len(times) - 1 else x0
+        finals.append(x)
+        print(f"    strength {strength}: done ({time.time() - t:.0f}s)", flush=True)
+    del unet
+    gc.collect()
+    print(f"  unet:         {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # 4. latents -> images
+    t = time.time()
+    vae = session(find_onnx(root, "vae_decoder"))
+    vin = vae.get_inputs()[0]
+    images = []
+    for x in finals:
+        im = vae.run(None, {vin.name: (x / scale).astype(np_dtype(vin.type))})[0][0].astype(np.float32)
+        images.append(Image.fromarray(((im.transpose(1, 2, 0) + 1) * 127.5).clip(0, 255).astype(np.uint8)))
+    del vae
+    print(f"  vae decoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+    print(f"\nDONE in {time.time() - t_all:.0f}s, peak memory {peak_mb()} MB")
+    return [img] + images
+
+
+def style3d_cmd(args: list[str]) -> None:
+    if not args:
+        raise SystemExit("Usage: python gen_test.py 3d selfie.jpg [--strengths 0.4,0.55,0.7] [--steps 2]")
+    photo = Path(args[0]).expanduser()
+    if not photo.is_file():
+        raise SystemExit(f"Photo not found: {photo}")
+    strengths, steps = STRENGTHS_3D, 2
+    for i, a in enumerate(args[1:], 1):
+        if a == "--strengths" and i + 1 < len(args):
+            strengths = tuple(float(s) for s in args[i + 1].split(","))
+        elif a == "--steps" and i + 1 < len(args):
+            steps = int(args[i + 1])
+    root = fetch_model(DEFAULT_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
+    images = turbo_img2img(root, photo, strengths, steps=steps)
+
+    # one comparison sheet: original | each strength
+    from PIL import Image, ImageDraw
+    sheet = Image.new("RGB", (512 * len(images), 552), "white")
+    d = ImageDraw.Draw(sheet)
+    for i, (im, label) in enumerate(zip(images, ["original"] + [f"strength {s}" for s in strengths])):
+        sheet.paste(im, (i * 512, 40))
+        d.text((i * 512 + 10, 12), label, fill="black")
+    sheet.save(HERE / "gen_3d.jpg", quality=92)
+    print("Saved: gen_3d.jpg  ->  cp gen_3d.jpg ~/storage/downloads/")
+
+
 # ---------------------------------------------------------------- scene + your face
 
 FACE_PROMPT = ("close-up portrait photo of a person, {scene}, face clearly visible, looking at the camera, "
@@ -643,6 +772,8 @@ if __name__ == "__main__":
         face(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "anime":
         anime_cmd(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "3d":
+        style3d_cmd(sys.argv[2:])
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:
