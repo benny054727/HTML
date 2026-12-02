@@ -6,7 +6,7 @@
   inswapper_128.onnx    - החלפה ראשונה: מוחקת משקפיים ודברים שמכסים את הפנים
   hyperswap_1a_256.onnx - החלפה שנייה: איכות ודמיון (FaceFusion HyperSwap, 256x256)
   bisenet_resnet_18.onnx - זיהוי משקפיים (רשות: בלעדיו תמיד מוחקים משקפיים)
-  gpen_bfr_512.onnx / restoreformer_plus_plus.onnx / gfpgan_1.4.onnx
+  gpen_bfr_512.onnx / gpen_bfr_1024.onnx / restoreformer_plus_plus.onnx / gfpgan_1.4.onnx
                      - חידוד פנים אחרי ההחלפה (רשות, בוחרים אחד)
 """
 
@@ -46,6 +46,7 @@ FFHQ_DST = np.array(
 # מודלי החידוד: שם קצר -> קובץ. נטענים רק כשבוחרים בהם (חוסך זיכרון)
 ENHANCERS = {
     "gpen": "gpen_bfr_512.onnx",
+    "gpen1024": "gpen_bfr_1024.onnx",  # איכות מקסימלית: עובד ב-1024x1024 (קצת יותר איטי)
     "restore": "restoreformer_plus_plus.onnx",
     "gfpgan": "gfpgan_1.4.onnx",
 }
@@ -336,9 +337,11 @@ class FaceSwapper:
         return float((classes == GLASSES_CLASS).mean()) > GLASSES_MIN_RATIO
 
     def _enhance_one(self, target: np.ndarray, kps: np.ndarray, model) -> np.ndarray:
-        m = _similarity(kps.astype(np.float64), FFHQ_DST * 512)
+        size = model.get_inputs()[0].shape[2]  # 512, או 1024 ב-GPEN 1024
+        size = size if isinstance(size, int) else 512
+        m = _similarity(kps.astype(np.float64), FFHQ_DST * size)
         img = Image.fromarray(target.clip(0, 255).astype(np.uint8))
-        crop = np.asarray(_warp(img, m, (512, 512)), dtype=np.float32)
+        crop = np.asarray(_warp(img, m, (size, size)), dtype=np.float32)
         blob = ((crop / 255.0 - 0.5) / 0.5).transpose(2, 0, 1)[None]
         out = model.run(None, {model.get_inputs()[0].name: blob})[0][0]
         face = ((out.transpose(1, 2, 0).clip(-1, 1) + 1) / 2 * 255).astype(np.uint8)
@@ -386,6 +389,8 @@ class FaceSwapper:
 
         # שלב 3 (רשות): חידוד הפנים
         model = self.enhancer(enhance) if enhance else None
+        if model is None and enhance == "gpen1024":
+            model = self.enhancer("gpen")  # הקובץ של 1024 עוד לא הורד -> GPEN הרגיל
         if model is not None:
             for _, kps, _ in mid_faces:
                 result = self._enhance_one(result, kps, model)

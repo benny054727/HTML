@@ -1,4 +1,4 @@
-"""מוריד את מודלי החלפת הפנים לתיקייה models/ (בערך 2.3GB להורדה).
+"""מוריד את מודלי החלפת הפנים לתיקייה models/ (בערך 2.6GB להורדה).
 
 הרצה:  python download_models.py
 """
@@ -17,6 +17,7 @@ INSWAPPER_URL = ASSETS + "inswapper_128.onnx"
 SWAPPER_URL = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.3.0/hyperswap_1a_256.onnx"
 GFPGAN_URL = ASSETS + "gfpgan_1.4.onnx"
 GPEN_URL = ASSETS + "gpen_bfr_512.onnx"
+GPEN1024_URL = ASSETS + "gpen_bfr_1024.onnx"
 RESTORE_URL = ASSETS + "restoreformer_plus_plus.onnx"
 ANIME_URLS = {
     "AnimeGANv3_Hayao_36.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3/releases/download/v1.1.0/AnimeGANv3_Hayao_36.onnx",
@@ -33,6 +34,7 @@ HASHES = {
     "hyperswap_1a_256.onnx": "c0e98a8a03a238f461ed3d2570e426b49f46745ee400854a60dceeb70c246add",
     "gfpgan_1.4.onnx": "accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385",
     "gpen_bfr_512.onnx": "d5f066b9068a8b74217f9712e28e875a6144629b108a6f7355acbdb3a2832c54",
+    "gpen_bfr_1024.onnx": "bcd31aa52110a2005efc96abbab4546d57e42482648f08715b552423d96b381b",
     "restoreformer_plus_plus.onnx": "164818b70d1745da4108a45c9263b05452236d14ac0ffab2202af0ac4a438195",
     "bisenet_resnet_18.onnx": "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9",
     "AnimeGANv3_Hayao_36.onnx": "95ba7b219073fd5b12f569bc38056ffd3019cf4caf15b1feb9f73d1286c9f69d",
@@ -105,6 +107,12 @@ def main() -> None:
         download(GPEN_URL, MODELS_DIR / "gpen_bfr_512.onnx")
     else:
         print("✅ מודל החידוד GPEN כבר קיים")
+
+    if not ok("gpen_bfr_1024.onnx"):
+        print("⬇️  מוריד את מודל החידוד GPEN 1024 - איכות מקסימלית (~285MB)...")
+        download(GPEN1024_URL, MODELS_DIR / "gpen_bfr_1024.onnx")
+    else:
+        print("✅ מודל החידוד GPEN 1024 כבר קיים")
 
     if not ok("restoreformer_plus_plus.onnx"):
         print("⬇️  מוריד את מודל החידוד RestoreFormer++ (~295MB)...")

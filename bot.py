@@ -83,12 +83,13 @@ def load_env(path: str = ".env") -> None:
 
 DEFAULT_ENHANCE = "gpen"
 ENHANCE_INFO = {
-    "gpen": "GPEN - חידוד חזק, הכי חד ומפורט",
+    "gpen1024": "GPEN 1024 - איכות מקסימלית (קצת יותר איטי)",
+    "gpen": "GPEN - חידוד חזק, חד ומפורט",
     "restore": "RestoreFormer++ - חידוד טבעי",
     "gfpgan": "GFPGAN - חידוד עדין",
     "off": "בלי חידוד - הכי מהיר",
 }
-ENHANCE_SHORT = {"gpen": "GPEN", "restore": "RestoreFormer", "gfpgan": "GFPGAN", "off": "כבוי"}
+ENHANCE_SHORT = {"gpen1024": "GPEN 1024", "gpen": "GPEN", "restore": "RestoreFormer", "gfpgan": "GFPGAN", "off": "כבוי"}
 
 DEFAULT_COLOR = 60  # אחוז העברת צבע העור כברירת מחדל
 COLOR_CHOICES = (0, 30, 60, 100)
