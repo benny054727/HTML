@@ -12,3 +12,5 @@ gen_test.png
 gen_scene.png
 gen_face.png
 tests/golden_local/
+imagegen.png
+gen_3d_*.jpg

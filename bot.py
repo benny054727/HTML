@@ -912,7 +912,7 @@ async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene
         elif name == "ModelMissing":
             await status.edit_text(
                 "❌ מודל היצירה עוד לא הורד. ב-Termux, פקודה אחת בכל פעם:\n"
-                "./stop.sh\npython gen_test.py run\n./run.sh --background",
+                "./stop.sh\npython imagegen.py run\n./run.sh --background",
                 reply_markup=BACK_HOME_KB)
         elif name == "NoFaceError":
             await status.edit_text("😕 לא מצאתי פנים בתמונה ששלחת. נסה תמונה אחרת.",
@@ -1598,7 +1598,7 @@ async def run_3d(update: Update, context: ContextTypes.DEFAULT_TYPE, photo: byte
         elif isinstance(e, aigen.ModelMissing):
             await status.edit_text(
                 "❌ מודל היצירה עוד לא הורד. ב-Termux, פקודה אחת בכל פעם:\n"
-                "./stop.sh\npython gen_test.py run\n./run.sh --background",
+                "./stop.sh\npython imagegen.py run\n./run.sh --background",
                 reply_markup=BACK_HOME_KB)
         else:
             log.exception("תמונה ל-3D נכשלה")

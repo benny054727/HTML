@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image
 
 import aigen
-import gen_test
+import imagegen
 
 DEFAULT_STRENGTH = 0.45   # כמה לצייר מחדש: נמוך = דומה יותר לתמונה, גבוה = יותר 3D
 MIN_STRENGTH, MAX_STRENGTH, STEP = 0.25, 0.75, 0.1
@@ -42,7 +42,7 @@ def make(photo: bytes, workdir: Path, strength: float = DEFAULT_STRENGTH, cancel
     started = time.monotonic()
     src, out = workdir / "in.jpg", workdir / "out3d.png"
     src.write_bytes(photo)
-    cmd = [sys.executable, str(Path(gen_test.__file__)), "_3d", str(aigen.MODEL_DIR), str(src), str(out),
+    cmd = [sys.executable, str(Path(imagegen.__file__)), "_3d", str(aigen.MODEL_DIR), str(src), str(out),
            str(clamp(strength))]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     while p.poll() is None:

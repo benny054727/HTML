@@ -1,6 +1,6 @@
 """יצירת תמונה עם AI: סצנה לפי תיאור (SD-Turbo, בטלפון) ואז החלפת הפנים לפנים מהתמונה המקורית.
 
-המודל יורד פעם אחת עם:  python gen_test.py run
+המודל יורד פעם אחת עם:  python imagegen.py run
 """
 
 import re
@@ -13,10 +13,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-import gen_test
+import imagegen
 
-REPO = gen_test.DEFAULT_REPO
-MODEL_DIR = gen_test.MODELS / REPO.replace("/", "__")
+REPO = imagegen.DEFAULT_REPO
+MODEL_DIR = imagegen.MODELS / REPO.replace("/", "__")
 
 # מה שמתווסף לכל תיאור, כדי שהמודל יצייר פנים קרובות מקדימה (אחרת אין מה להחליף)
 PROMPT = ("head and shoulders portrait photo of a person facing the camera, {scene}, "
@@ -75,9 +75,9 @@ def model_ready() -> bool:
 
 
 def _run_generation(prompt: str, seed: int, out: Path, cancel=None) -> None:
-    """מריץ את היצירה כתוכנית נפרדת (gen_test.py): כל הזיכרון שלה (~4GB) חוזר לטלפון כשהיא נגמרת,
+    """מריץ את היצירה כתוכנית נפרדת (imagegen.py): כל הזיכרון שלה (~4GB) חוזר לטלפון כשהיא נגמרת,
     ואפשר לעצור אותה באמצע."""
-    cmd = [sys.executable, str(Path(gen_test.__file__)), "_gen", str(MODEL_DIR), str(seed), str(out), prompt]
+    cmd = [sys.executable, str(Path(imagegen.__file__)), "_gen", str(MODEL_DIR), str(seed), str(out), prompt]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     while p.poll() is None:
         try:

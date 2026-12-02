@@ -1,36 +1,20 @@
-"""Experiment: can this phone generate images from text, locally? (not part of the bot yet)
+"""Image generation that runs on the phone (SD-Turbo, ONNX). The bot uses it for 'AI create' and 'photo to 3D'.
 
-Step 1 - probe (small, downloads NO models, only lists what exists):
-    python gen_test.py probe
+Download the model once (~2.6GB) and make one test image:
+    python imagegen.py run
+    python imagegen.py run "an astronaut riding a horse on the moon"
 
-Step 3 - generate a scene and put YOUR face in it (needs the face swap models):
-    python gen_test.py face selfie.jpg "on a beach at sunset"
+Turn a photo into a 3D cartoon, same picture and size (~100MB extra download the first time):
+    python imagegen.py 3d ~/storage/dcim/Camera/selfie.jpg
+    python imagegen.py 3d ~/storage/dcim/Camera/selfie.jpg --strengths 0.4,0.5
 
-Find anime-style models (lists only, downloads nothing):
-    python gen_test.py probe-anime
-
-Turn YOUR photo into real anime style (MeinaMix, ~2.1GB download, a few minutes per image):
-    python gen_test.py anime selfie.jpg
-    python gen_test.py anime selfie.jpg --strength 0.6 --steps 20
-
-Turn YOUR photo into a 3D cartoon, same picture and size (SD-Turbo, ~100MB extra download):
-    python gen_test.py 3d selfie.jpg
-    python gen_test.py 3d selfie.jpg --strengths 0.4,0.5
-
-Step 2 - download one model and generate ONE test image (prompt in English):
-    python gen_test.py run
-    python gen_test.py run "an astronaut riding a horse on the moon"
-    python gen_test.py run "a cat in a hat" --repo TheyCallMeHex/LCM-Dreamshaper-V7-ONNX
-
-The image is saved as gen_test.png. Models go to gen_models/ (delete it to free space).
-Output is in English because Termux shows Hebrew reversed.
+Models go to gen_models/ (delete it to free space). Output is in English because Termux shows Hebrew reversed.
 """
 
 import gc
 import gzip
 import html
 import json
-import os
 import re
 import sys
 import time
@@ -39,6 +23,7 @@ import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
+
 HERE = Path(__file__).parent
 API = "https://huggingface.co/api/models"
 HF = "https://huggingface.co"
@@ -46,28 +31,13 @@ MODELS = HERE / "gen_models"
 DEFAULT_REPO = "jdp8/sd-turbo-onnx"
 DEFAULT_PROMPT = "a photo of a man standing on a beach at sunset, palm trees, high quality"
 
-# ---------------------------------------------------------------- probe
 
-SEARCHES = ["sd-turbo onnx", "sdxs onnx", "sd turbo onnx", "small stable diffusion onnx", "lcm onnx"]
-# anime-trained models (SD 1.5 family), for real anime style
-ANIME_SEARCHES = ["anime onnx", "anything onnx", "counterfeit onnx", "meinamix onnx", "lcm anime onnx",
-                  "anything-v5 onnx", "dreamshaper anime onnx", "manga onnx", "waifu onnx", "cartoon onnx"]
-PARTS = ("text_encoder", "unet", "vae_decoder", "tokenizer", "scheduler")
-
+# ---------------------------------------------------------------- download
 
 def get_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "gen-test/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "imagegen/1.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode())
-
-
-def search(query: str) -> list[dict]:
-    q = urllib.parse.urlencode({"search": query, "limit": 15, "sort": "downloads", "direction": -1})
-    try:
-        return get_json(f"{API}?{q}")
-    except Exception as e:
-        print(f"  ! search '{query}' failed: {e}")
-        return []
 
 
 def files(repo: str) -> list[dict]:
@@ -79,46 +49,6 @@ def files(repo: str) -> list[dict]:
     return info.get("siblings", [])
 
 
-def probe(searches: list[str] = SEARCHES) -> None:
-    print("Searching HuggingFace for ONNX image models...\n")
-    repos = {}
-    for q in searches:
-        for m in search(q):
-            repos.setdefault(m["id"], m.get("downloads", 0))
-    if not repos:
-        print("Nothing found (or no internet). Send a screenshot to Claude.")
-        return
-
-    good = []
-    for repo, downloads in sorted(repos.items(), key=lambda x: -x[1])[:40]:
-        sib = files(repo)
-        onnx = [f for f in sib if f["rfilename"].endswith((".onnx", ".onnx_data", ".onnx.data", ".pb"))]
-        has = {p: any(f["rfilename"].startswith(p + "/") for f in sib) for p in PARTS + ("vae_encoder",)}
-        if not onnx or not (has["unet"] and has["text_encoder"] and has["vae_decoder"]):
-            continue
-        total = sum(f.get("size") or 0 for f in onnx)
-        good.append((repo, downloads, total, has, onnx))
-
-    if not good:
-        print("Found models, but none with the full ONNX layout (text_encoder + unet + vae_decoder).")
-        print("Candidates seen:", ", ".join(list(repos)[:15]))
-        print("\nSend a screenshot to Claude.")
-        return
-
-    print(f"Found {len(good)} usable model(s):\n")
-    for i, (repo, downloads, total, has, onnx) in enumerate(good[:12], 1):
-        missing = [p for p in ("tokenizer", "scheduler", "vae_encoder") if not has[p]]
-        print(f"[{i}] {repo}")
-        print(f"    downloads {downloads:,} | onnx total {total / 1e9:.2f} GB"
-              + (f" | missing: {', '.join(missing)}" if missing else ""))
-        for f in sorted(onnx, key=lambda f: f["rfilename"])[:8]:
-            print(f"      {f['rfilename']:<55} {(f.get('size') or 0) / 1e6:8.0f} MB")
-        print()
-    print("Send a screenshot of this screen to Claude (you can scroll up).")
-
-
-# ---------------------------------------------------------------- download
-
 def download(repo: str, path: str, dest: Path) -> None:
     """Download one file from HuggingFace, resuming a partial download."""
     if dest.exists():
@@ -127,7 +57,7 @@ def download(repo: str, path: str, dest: Path) -> None:
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     url = f"{HF}/{repo}/resolve/main/{urllib.parse.quote(path)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "gen-test/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "imagegen/1.0"})
     if have:
         req.add_header("Range", f"bytes={have}-")
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -418,136 +348,9 @@ def run(args: list[str]) -> None:
         raise SystemExit("The prompt must be in English for now (the model does not understand Hebrew).")
     root = Path(repo) if Path(repo).is_dir() else fetch_model(repo)
     print(f"Prompt: {prompt}")
-    generate(root, prompt, steps, seed=42, out=HERE / "gen_test.png")
-    print("\nSend a screenshot of this screen to Claude, and send the image gen_test.png too:")
-    print("  termux-share gen_test.png   (or copy it: cp gen_test.png ~/storage/downloads/)")
-
-
-# ---------------------------------------------------------------- photo -> real anime (img2img)
-
-ANIME_REPO = "softwareweaver/Meinamix-Olive-Onnx"
-ANIME_PROMPT = ("anime style portrait, masterpiece, best quality, detailed eyes, clean line art, "
-                "vibrant colors, cel shading, fully clothed")
-ANIME_NEGATIVE = ("nsfw, nude, naked, cleavage, underwear, lowres, bad anatomy, bad hands, extra fingers, "
-                  "worst quality, low quality, blurry, realistic, photo, 3d")
-
-
-def anime_img2img(root: Path, photo: Path, out: Path, strength: float = 0.55, steps: int = 20,
-                  guidance: float = 7.0, seed: int = 42, prompt: str = ANIME_PROMPT,
-                  negative: str = ANIME_NEGATIVE) -> None:
-    """Redraws the photo in anime style: encode -> add noise -> denoise with the anime model."""
-    import numpy as np
-    from PIL import Image, ImageOps
-
-    sched = read_json(root / "scheduler/scheduler_config.json")
-    ac = alphas_cumprod(sched)
-    pred = sched.get("prediction_type", "epsilon")
-    t_all = time.time()
-
-    # the photo, 512 on the short side (SD 1.5 size), multiple of 8
-    img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
-    sc = 512 / min(img.size)
-    w, h = (round(img.width * sc) // 8 * 8, round(img.height * sc) // 8 * 8)
-    w, h = min(w, 768), min(h, 768)
-    img = ImageOps.fit(img, (w, h))
-    print(f"Photo {w}x{h}, strength {strength}, steps {steps}, guidance {guidance}")
-
-    # 1. prompt + negative prompt -> embeddings
-    t = time.time()
-    tok = ClipTokenizer()
-    enc = session(find_onnx(root, "text_encoder"))
-    inp = enc.get_inputs()[0]
-    embs = [enc.run(None, {inp.name: np.array([tok(p, ClipTokenizer.EOS)], dtype=np_dtype(inp.type))})[0]
-            for p in (negative, prompt)]
-    del enc
-    gc.collect()
-    print(f"  text encoder: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
-
-    # 2. photo -> latents
-    t = time.time()
-    venc = session(find_onnx(root, "vae_encoder"))
-    vin = venc.get_inputs()[0]
-    x = (np.asarray(img, np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
-    scale = read_json(root / "vae_decoder/config.json").get("scaling_factor", 0.18215)
-    latents0 = venc.run(None, {vin.name: x.astype(np_dtype(vin.type))})[0].astype(np.float64) * scale
-    del venc
-    gc.collect()
-    print(f"  vae encoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
-
-    # 3. add noise, then denoise in anime style (Euler, classifier-free guidance)
-    t = time.time()
-    unet = session(find_onnx(root, "unet"))
-    ins = {i.name: i for i in unet.get_inputs()}
-    print("  unet inputs:", ", ".join(f"{i.name}:{i.type[7:-1]}{i.shape}" for i in ins.values()))
-    f_dtype, t_dtype = np_dtype(ins["sample"].type), np_dtype(ins["timestep"].type)
-    e_dtype = np_dtype(ins["encoder_hidden_states"].type)
-    batch_ok = not isinstance(ins["sample"].shape[0], int) or ins["sample"].shape[0] == 2
-
-    def eps(x_in, ts):
-        ts_arr = np.array([ts], dtype=t_dtype) if len(ins["timestep"].shape) else np.array(ts, dtype=t_dtype)
-        if batch_ok:  # both prompts in one run
-            feed = {"sample": np.concatenate([x_in, x_in]).astype(f_dtype),
-                    "timestep": np.concatenate([ts_arr, ts_arr]) if len(ins["timestep"].shape) else ts_arr,
-                    "encoder_hidden_states": np.concatenate(embs).astype(e_dtype)}
-            out = unet.run(None, feed)[0].astype(np.float64)
-            uncond, cond = out[0:1], out[1:2]
-        else:
-            uncond, cond = (unet.run(None, {"sample": x_in.astype(f_dtype), "timestep": ts_arr,
-                                            "encoder_hidden_states": e.astype(e_dtype)})[0].astype(np.float64)
-                            for e in embs)
-        return uncond + guidance * (cond - uncond)
-
-    times = np.linspace(999, 0, steps + 1)[:-1].round().astype(int)
-    start = min(int(steps * (1 - strength)), steps - 1)
-    times = times[start:]
-    sig = lambda ts: np.sqrt((1 - ac[ts]) / ac[ts])
-    rng = np.random.default_rng(seed)
-    x = latents0 + sig(times[0]) * rng.standard_normal(latents0.shape)
-    for i, ts in enumerate(times):
-        sigma = sig(ts)
-        model_in = x / np.sqrt(sigma ** 2 + 1)
-        e = eps(model_in, int(ts))
-        if pred == "v_prediction":
-            a = ac[ts]
-            x0 = np.sqrt(a) * model_in - np.sqrt(1 - a) * e
-        else:
-            x0 = x - sigma * e
-        x = x0 + sig(times[i + 1]) * (x - x0) / sigma if i < len(times) - 1 else x0
-        print(f"    step {i + 1}/{len(times)}  ({time.time() - t:.0f}s)", flush=True)
-    del unet
-    gc.collect()
-    print(f"  unet:         {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
-
-    # 4. latents -> image
-    t = time.time()
-    vae = session(find_onnx(root, "vae_decoder"))
-    vin = vae.get_inputs()[0]
-    im = vae.run(None, {vin.name: (x / scale).astype(np_dtype(vin.type))})[0][0].astype(np.float32)
-    del vae
-    print(f"  vae decoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
-    Image.fromarray(((im.transpose(1, 2, 0) + 1) * 127.5).clip(0, 255).astype(np.uint8)).save(out)
-    print(f"\nDONE in {time.time() - t_all:.0f}s, peak memory {peak_mb()} MB")
-
-
-def anime_cmd(args: list[str]) -> None:
-    if not args:
-        raise SystemExit("Usage: python gen_test.py anime selfie.jpg [--strength 0.55] [--steps 20]")
-    photo = Path(args[0]).expanduser()
-    if not photo.is_file():
-        raise SystemExit(f"Photo not found: {photo}")
-    opts = {"--strength": 0.55, "--steps": 20.0, "--guidance": 7.0}
-    for i, a in enumerate(args[1:], 1):
-        if a in opts and i + 1 < len(args):
-            opts[a] = float(args[i + 1])
-    root = fetch_model(ANIME_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
-    try:
-        anime_img2img(root, photo, HERE / "gen_anime.png", opts["--strength"], int(opts["--steps"]), opts["--guidance"])
-    except Exception as e:
-        if "NOT_IMPLEMENTED" in str(e) or "Could not find an implementation" in str(e):
-            raise SystemExit(f"This model uses operations the phone CPU cannot run:\n{str(e)[:300]}\n"
-                             "Send a screenshot to Claude.")
-        raise
-    print("Saved: gen_anime.png  ->  cp gen_anime.png ~/storage/downloads/")
+    generate(root, prompt, steps, seed=42, out=HERE / "imagegen.png")
+    print("\nThe model is ready. Test image: imagegen.png")
+    print("  to see it: cp imagegen.png ~/storage/downloads/")
 
 
 # ---------------------------------------------------------------- photo -> 3D cartoon (SD-Turbo img2img)
@@ -737,7 +540,7 @@ def stylize_full(root: Path, photo: Path, out: Path, strength: float, prompt: st
 
 def style3d_cmd(args: list[str]) -> None:
     if not args:
-        raise SystemExit("Usage: python gen_test.py 3d photo.jpg [--strengths 0.35,0.45,0.55]")
+        raise SystemExit("Usage: python imagegen.py 3d photo.jpg [--strengths 0.35,0.45,0.55]")
     photo = Path(args[0]).expanduser()
     if not photo.is_file():
         raise SystemExit(f"Photo not found: {photo}")
@@ -751,103 +554,9 @@ def style3d_cmd(args: list[str]) -> None:
     print("Saved: " + " ".join(f"gen_3d_{int(s * 100)}.jpg" for s in strengths))
 
 
-# ---------------------------------------------------------------- scene + your face
-
-FACE_PROMPT = ("close-up portrait photo of a person, {scene}, face clearly visible, looking at the camera, "
-               "detailed face, sharp focus, high quality")
-FACE_TRIES = 3
-
-
-def _generate_child(root: str, prompt: str, seed: int, out: str) -> None:
-    """Runs in a separate process, so all its memory goes back to the phone when it ends."""
-    generate(Path(root), prompt, None, seed, Path(out))
-
-
-def ai_label(img):
-    """Small 'AI generated' mark in the corner."""
-    from PIL import ImageDraw
-    img = img.convert("RGB")
-    d = ImageDraw.Draw(img)
-    text = "AI generated"
-    x0, y0, x1, y1 = d.textbbox((0, 0), text)
-    w, h = x1 - x0, y1 - y0
-    X, Y = img.width - w - 10, img.height - h - 10
-    d.rectangle([X - 4, Y - 3, X + w + 4, Y + h + 4], fill=(0, 0, 0))
-    d.text((X - x0, Y - y0), text, fill=(255, 255, 255))
-    return img
-
-
-def face(args: list[str]) -> None:
-    import multiprocessing as mp
-    import numpy as np
-    from PIL import Image
-
-    if len(args) < 2:
-        raise SystemExit('Usage: python gen_test.py face selfie.jpg "on a beach at sunset"')
-    selfie, scene = Path(args[0]).expanduser(), " ".join(args[1:])
-    if not selfie.is_file():
-        raise SystemExit(f"Selfie not found: {selfie}")
-    if any("\u0590" <= c <= "\u05ff" for c in scene):
-        raise SystemExit("The description must be in English for now (the model does not understand Hebrew).")
-    root = fetch_model(DEFAULT_REPO)
-    prompt = FACE_PROMPT.format(scene=scene)
-    print(f"Prompt: {prompt}")
-    t_all = time.time()
-
-    import faceswap as fs  # the bot's face swap (models/ folder)
-    scene_path = HERE / "gen_scene.png"
-    ctx = mp.get_context("spawn")
-    faces, img = None, None
-    for attempt in range(1, FACE_TRIES + 1):
-        t = time.time()
-        p = ctx.Process(target=_generate_child, args=(str(root), prompt, 1000 + attempt, str(scene_path)))
-        p.start()
-        p.join()
-        if p.exitcode != 0:
-            raise SystemExit(f"Generation failed (exit code {p.exitcode}) - maybe out of memory.")
-        img = Image.open(scene_path).convert("RGB")
-        if fs_swapper is None:
-            _load_swapper()
-        faces = fs_swapper.detect(np.asarray(img))
-        size = int(faces[0][0][2] - faces[0][0][0]) if faces else 0
-        print(f"Attempt {attempt}: scene in {time.time() - t:.0f}s, face found: {bool(faces)}"
-              + (f" ({size}px wide)" if faces else ""))
-        if faces and size >= 48:
-            break
-    else:
-        raise SystemExit("No clear face in the generated scenes. Try a description where the person is closer.")
-
-    t = time.time()
-    out, _ = fs_swapper.swap_faces(selfie.read_bytes(), scene_path.read_bytes(), False, "gpen", 0.6, True)
-    from io import BytesIO
-    result = ai_label(Image.open(BytesIO(out)))
-    result.save(HERE / "gen_face.png")
-    print(f"Face swap: {time.time() - t:.0f}s (peak memory of this process {peak_mb()} MB)")
-    print(f"\nDONE in {time.time() - t_all:.0f}s")
-    print("Saved: gen_scene.png (the generated scene) and gen_face.png (with your face)")
-    print("Send both to Claude:  cp gen_scene.png gen_face.png ~/storage/downloads/")
-
-
-fs_swapper = None
-
-
-def _load_swapper() -> None:
-    global fs_swapper
-    import faceswap as fs
-    fs_swapper = fs.FaceSwapper()
-
-
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "probe":
-        probe()
-    elif len(sys.argv) > 1 and sys.argv[1] == "probe-anime":
-        probe(ANIME_SEARCHES)
-    elif len(sys.argv) > 1 and sys.argv[1] == "run":
+    if len(sys.argv) > 1 and sys.argv[1] == "run":
         run(sys.argv[2:])
-    elif len(sys.argv) > 1 and sys.argv[1] == "face":
-        face(sys.argv[2:])
-    elif len(sys.argv) > 1 and sys.argv[1] == "anime":
-        anime_cmd(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "3d":
         style3d_cmd(sys.argv[2:])
     elif len(sys.argv) > 5 and sys.argv[1] == "_3d":  # used by the bot (style3d.py): root photo out strength

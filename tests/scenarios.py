@@ -285,7 +285,7 @@ async def photo_swap(h: Harness, env: Env) -> None:
     h.section("enhance off + color 0")
     await h.press("set:enhance:off"); await h.press("set:color:0")
     await h.press("go:photo"); await h.press("src:last", "photo"); await h.photo(env.photo("target.jpg"))
-    h.section("missing enhancer model (restore)")
+    h.section("enhance restore")
     await h.press("set:enhance:restore"); await h.press("go:photo"); await h.press("src:last", "photo")
     await h.photo(env.photo("target.jpg"))
 
