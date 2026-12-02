@@ -774,6 +774,11 @@ if __name__ == "__main__":
         anime_cmd(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "3d":
         style3d_cmd(sys.argv[2:])
+    elif len(sys.argv) > 5 and sys.argv[1] == "_3d":  # used by the bot (style3d.py): root photo out strength
+        root3d = Path(sys.argv[2])
+        if not (root3d / "vae_encoder").is_dir():  # first time: download the part that reads photos (~100MB)
+            fetch_model(DEFAULT_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
+        turbo_img2img(root3d, Path(sys.argv[3]), (float(sys.argv[5]),))[1].save(sys.argv[4])
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:

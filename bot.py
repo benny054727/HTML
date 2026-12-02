@@ -141,7 +141,7 @@ def home_keyboard(context) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
         [btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
-        [btn("📖 סיפור בסרטון", "go:story")],
+        [btn("📖 סיפור בסרטון", "go:story"), btn("🧸 תמונה ל-3D", "go:3d")],
         [btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
          btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
         [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
@@ -189,6 +189,10 @@ HELP_TEXT = (
     "1. לוחצים 'סיפור בסרטון'\n"
     "2. שולחים תמונות - לכל תמונה שורה בכיתוב (או בהודעה מיד אחריה)\n"
     "3. לוחצים 'סיימתי', ובוחרים אם להוסיף מוזיקה\n\n"
+    "🧸 תמונה ל-3D:\n"
+    "1. לוחצים 'תמונה ל-3D'\n"
+    "2. שולחים תמונה - הבוט מצייר אותה כדמות 3D (כ-1-2 דקות)\n"
+    "3. לא אהבת? 'פחות 3D' = יותר דומה למקור, 'יותר 3D' = יותר מצויר\n\n"
     "🌸 הפוך לאנימה:\n"
     "1. לוחצים 'הפוך לאנימה' ובוחרים סגנון\n"
     "2. שולחים תמונה או סרטון\n\n"
@@ -594,6 +598,23 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.user_data.clear()
             context.user_data.update(step="aiprompt", source=last)
             await update.effective_chat.send_message(AI_PROMPT_TEXT, reply_markup=CANCEL_KB)
+    elif data == "go:3d":
+        context.user_data.clear()
+        _drop_video_job(context)
+        context.user_data["step"] = "3d"
+        await update.effective_chat.send_message(
+            "🧸 תמונה ל-3D\n\nשלח עכשיו תמונה (עדיף שהפנים יהיו ברורות). הבוט יצייר אותה מחדש "
+            "כדמות 3D מצוירת - בערך דקה-שתיים, הכל בטלפון.", reply_markup=CANCEL_KB)
+    elif data in ("3d:less", "3d:more"):
+        last = context.chat_data.get("last_3d")
+        if not last:
+            await update.effective_chat.send_message("🧸 שלח קודם תמונה:", reply_markup=CANCEL_KB)
+            context.user_data.clear()
+            context.user_data["step"] = "3d"
+        else:
+            import style3d
+            delta = -style3d.STEP if data == "3d:less" else style3d.STEP
+            await run_3d(update, context, last["photo"], style3d.clamp(last["strength"] + delta))
     elif data.startswith("go:"):
         await begin_flow(update, context, data[3:])
     elif data.startswith("menu:"):
@@ -647,6 +668,12 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if step == "anime":
         await anime_photo(update, context)
+        return
+
+    if step == "3d":
+        import style3d
+        context.user_data.clear()
+        await run_3d(update, context, await _download(update), style3d.DEFAULT_STRENGTH)
         return
 
     if step == "pickface":
@@ -1158,6 +1185,65 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+# ---------- תמונה ל-3D ----------
+
+def result_3d_kb(strength: float) -> InlineKeyboardMarkup:
+    import style3d
+    row = []
+    if strength > style3d.MIN_STRENGTH:
+        row.append(btn("🔽 פחות 3D (יותר דומה)", "3d:less"))
+    if strength < style3d.MAX_STRENGTH:
+        row.append(btn("🔼 יותר 3D", "3d:more"))
+    return InlineKeyboardMarkup([row, [btn("🧸 תמונה אחרת", "go:3d"), btn("🏠 תפריט ראשי", "home")]])
+
+
+async def run_3d(update: Update, context: ContextTypes.DEFAULT_TYPE, photo: bytes, strength: float) -> None:
+    import aigen
+    import style3d
+
+    chat = update.effective_chat
+    context.chat_data["last_3d"] = {"photo": photo, "strength": strength}  # בשביל 'פחות/יותר 3D'
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
+    _active_cancels.add(cancel)
+    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))  # אותה קידומת - מתנקה אוטומטית בהפעלה
+    status = await chat.send_message("⏳ ממתין...", reply_markup=STOP_KB)
+    try:
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            if not style3d.model_ready():
+                raise aigen.ModelMissing()
+            text = (f"🧸 מצייר ב-3D (עוצמה {int(strength * 100)}%)... בערך דקה-שתיים")
+            if style3d.needs_download():
+                text = "⬇️ פעם ראשונה: מוריד עוד חלק קטן של המודל (~100MB), ואז מצייר..."
+            await status.edit_text(text, reply_markup=STOP_KB)
+            image, secs = await asyncio.to_thread(style3d.make, photo, workdir, strength, cancel)
+        await status.delete()
+        await chat.send_photo(image, caption=f"🧸 הנה! (עוצמה {int(strength * 100)}%, {secs:.0f} שניות)",
+                              reply_markup=result_3d_kb(strength))
+    except Exception as e:
+        name = type(e).__name__
+        if name in ("Cancelled", "_Stopped"):
+            await status.edit_text("⛔ נעצר.", reply_markup=result_3d_kb(strength))
+        elif isinstance(e, aigen.ModelMissing):
+            await status.edit_text(
+                "❌ מודל היצירה עוד לא הורד. ב-Termux, פקודה אחת בכל פעם:\n"
+                "./stop.sh\npython gen_test.py run\n./run.sh --background",
+                reply_markup=BACK_HOME_KB)
+        else:
+            log.exception("תמונה ל-3D נכשלה")
+            await status.edit_text("❌ משהו השתבש (אולי חסר זיכרון או אינטרנט בפעם הראשונה). נסה שוב.",
+                                   reply_markup=result_3d_kb(strength))
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 # ---------- הפיכה לאנימה ----------
 
 def _load_anime():
@@ -1309,6 +1395,9 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if context.user_data.get("step") == "anime":
         await anime_video(update, context)
+        return
+    if context.user_data.get("step") == "3d":
+        await msg.reply_text("🧸 בינתיים 3D עובד רק על תמונות. שלח תמונה:", reply_markup=CANCEL_KB)
         return
     if context.user_data.get("step") != "video":
         await msg.reply_text("כדי להחליף פנים בסרטון, בחר קודם מה לעשות:", reply_markup=home_keyboard(context))
