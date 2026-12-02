@@ -16,7 +16,7 @@ from story import HAS_RAQM, _font, visual_rtl
 
 W, H, FPS = 720, 1280, 25
 MAX_PER_SCREEN = 15     # הכי הרבה הודעות במסך אחד
-MAX_SCREENS = 20        # הכי הרבה מסכים בסרטון (כולל מסכי התמונות הגדולות)
+MAX_SCREENS = 40        # הכי הרבה מסכים בסרטון (כולל מסכי התמונות הגדולות)
 MAX_TEXT = 300          # תווים בהודעה
 NAME_MAX = 20
 
