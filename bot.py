@@ -191,7 +191,7 @@ HELP_TEXT = (
     "3. לוחצים 'סיימתי', ובוחרים אם להוסיף מוזיקה\n\n"
     "🧸 תמונה ל-3D:\n"
     "1. לוחצים 'תמונה ל-3D'\n"
-    "2. שולחים תמונה - הבוט מצייר אותה כדמות 3D (כ-1-2 דקות)\n"
+    "2. שולחים תמונה - הבוט מצייר אותה בסגנון 3D, כולל הרקע (כ-3-6 דקות)\n"
     "3. לא אהבת? 'פחות 3D' = יותר דומה למקור, 'יותר 3D' = יותר מצויר\n\n"
     "🌸 הפוך לאנימה:\n"
     "1. לוחצים 'הפוך לאנימה' ובוחרים סגנון\n"
@@ -604,7 +604,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data["step"] = "3d"
         await update.effective_chat.send_message(
             "🧸 תמונה ל-3D\n\nשלח עכשיו תמונה (עדיף שהפנים יהיו ברורות). הבוט יצייר אותה מחדש "
-            "כדמות 3D מצוירת - בערך דקה-שתיים, הכל בטלפון.", reply_markup=CANCEL_KB)
+            "בסגנון 3D - אותה תמונה (כולל הרקע) ובאותו גודל. בערך 3-6 דקות, הכל בטלפון.", reply_markup=CANCEL_KB)
     elif data in ("3d:less", "3d:more"):
         last = context.chat_data.get("last_3d")
         if not last:
@@ -1216,7 +1216,7 @@ async def run_3d(update: Update, context: ContextTypes.DEFAULT_TYPE, photo: byte
                 raise _Stopped()
             if not style3d.model_ready():
                 raise aigen.ModelMissing()
-            text = (f"🧸 מצייר ב-3D (עוצמה {int(strength * 100)}%)... בערך דקה-שתיים")
+            text = (f"🧸 מצייר ב-3D (עוצמה {int(strength * 100)}%)... בערך 3-6 דקות")
             if style3d.needs_download():
                 text = "⬇️ פעם ראשונה: מוריד עוד חלק קטן של המודל (~100MB), ואז מצייר..."
             await status.edit_text(text, reply_markup=STOP_KB)

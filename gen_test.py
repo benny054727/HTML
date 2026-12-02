@@ -13,9 +13,9 @@ Turn YOUR photo into real anime style (MeinaMix, ~2.1GB download, a few minutes 
     python gen_test.py anime selfie.jpg
     python gen_test.py anime selfie.jpg --strength 0.6 --steps 20
 
-Turn YOUR photo into a 3D cartoon (SD-Turbo, ~100MB extra download, 3 strengths side by side):
+Turn YOUR photo into a 3D cartoon, same picture and size (SD-Turbo, ~100MB extra download):
     python gen_test.py 3d selfie.jpg
-    python gen_test.py 3d selfie.jpg --strengths 0.5,0.6 --steps 3
+    python gen_test.py 3d selfie.jpg --strengths 0.4,0.5
 
 Step 2 - download one model and generate ONE test image (prompt in English):
     python gen_test.py run
@@ -551,128 +551,204 @@ def anime_cmd(args: list[str]) -> None:
 
 
 # ---------------------------------------------------------------- photo -> 3D cartoon (SD-Turbo img2img)
+# Goal: the SAME photo (person, clothes, background, framing, size) - only drawn in 3D style.
+#   pass 1: the whole photo (padded to a square, no crop) at 512 -> consistent 3D style
+#   pass 2: back to the photo's size, fine details from the original added back, then refined
+#           in overlapping 512x512 tiles with a low strength -> sharp, full resolution
+#   colours: the original's colours (eyes, hair, clothes, sky) are put back at the end
 
-STYLE_3D_PROMPT = ("3d animated movie character, cute 3d cartoon style, smooth stylized skin, big expressive eyes, "
-                   "soft studio lighting, vibrant colors, highly detailed 3d render, fully clothed")
-STRENGTHS_3D = (0.4, 0.55, 0.7)
+STYLE_3D_PROMPT = ("3d animated movie still, stylized 3d cartoon render, smooth shading, soft global illumination, "
+                   "vibrant colors, highly detailed, fully clothed")
+STRENGTHS_3D = (0.35, 0.45, 0.55)
+TILE, OVERLAP = 512, 128
+MAX_SIDE_3D = 1280       # result size: like the photo, up to this on the long side
+REFINE_STRENGTH = 0.3    # pass 2: adds detail without changing the picture
+DETAIL = 0.4             # how much of the original's fine detail goes into pass 2
+COLOR_KEEP = 0.8         # how much of the original's colours to put back (0 = none, 1 = all)
 
 
-def turbo_img2img(root: Path, photo: Path, strengths, prompt: str = STYLE_3D_PROMPT, steps: int = 2,
-                  seed: int = 42, size: int = 512) -> list:
-    """Redraws the photo with SD-Turbo in a style: encode -> add noise -> few denoise steps.
-
-    strength 0..1 = how much is redrawn (low: close to the photo, high: more style, less likeness).
-    Returns one PIL image per strength. Each model is loaded once and freed before the next.
-    """
+def _text_embedding(root: Path, prompt: str):
     import numpy as np
-    from PIL import Image, ImageOps
-
-    sched = read_json(root / "scheduler/scheduler_config.json")
-    ac = alphas_cumprod(sched)
-    pred = sched.get("prediction_type", "epsilon")
-    t_all = time.time()
-
-    # the photo, square 512 (SD-Turbo's size). Crop keeps the upper part, where the face usually is
-    img = ImageOps.fit(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"), (size, size),
-                       Image.LANCZOS, centering=(0.5, 0.35))
-    print(f"Photo {size}x{size}, strengths {list(strengths)}, {steps} steps each")
-
-    # 1. prompt -> embeddings (SD-Turbo needs no negative prompt / guidance)
-    t = time.time()
     tok_cfg = read_json(root / "tokenizer/tokenizer_config.json")
     pad = tok_cfg.get("pad_token")
     pad = pad.get("content") if isinstance(pad, dict) else pad
     enc = session(find_onnx(root, "text_encoder"))
     inp = enc.get_inputs()[0]
-    if pad is None:
+    if pad is None:  # SD2-family (SD-Turbo) pads with "!"
         pad = "!" if enc.get_outputs()[0].shape[-1] == 1024 else "<|endoftext|>"
     ids = np.array([ClipTokenizer()(prompt, 0 if pad == "!" else ClipTokenizer.EOS)], dtype=np_dtype(inp.type))
     cond = enc.run(None, {inp.name: ids})[0]
     del enc
     gc.collect()
-    print(f"  text encoder: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+    return cond
 
-    # 2. photo -> latents
-    t = time.time()
+
+def _vae_encode(root: Path, images: list) -> list:
+    """512x512 float RGB arrays (0..255) -> latents. The encoder is loaded once and freed."""
+    import numpy as np
     venc = session(find_onnx(root, "vae_encoder"))
     vin = venc.get_inputs()[0]
-    x = (np.asarray(img, np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
     scale = read_json(root / "vae_decoder/config.json").get("scaling_factor", 0.18215)
-    latents0 = venc.run(None, {vin.name: x.astype(np_dtype(vin.type))})[0].astype(np.float64)
-    latents0 = latents0[:, :4] * scale  # some exports output mean+logvar (8 channels): take the mean
+    out = []
+    for im in images:
+        x = (im / 127.5 - 1.0).transpose(2, 0, 1)[None]
+        lat = venc.run(None, {vin.name: x.astype(np_dtype(vin.type))})[0].astype(np.float64)
+        out.append(lat[:, :4] * scale)  # some exports output mean+logvar (8 channels): take the mean
     del venc
     gc.collect()
-    print(f"  vae encoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+    return out
 
-    # 3. for each strength: add noise, then a few Euler steps
-    t = time.time()
+
+def _denoise(root: Path, latents: list, cond, strength: float, steps: int = 2, seed: int = 42) -> list:
+    """Adds noise for this strength, then a few Euler steps toward the prompt (SD-Turbo: no guidance)."""
+    import numpy as np
+    sched = read_json(root / "scheduler/scheduler_config.json")
+    ac = alphas_cumprod(sched)
+    pred = sched.get("prediction_type", "epsilon")
     unet = session(find_onnx(root, "unet"))
     ins = {i.name: i for i in unet.get_inputs()}
     f_dtype, t_dtype = np_dtype(ins["sample"].type), np_dtype(ins["timestep"].type)
     e = cond.astype(np_dtype(ins["encoder_hidden_states"].type))
     sig = lambda ts: np.sqrt((1 - ac[ts]) / ac[ts])
-    finals = []
-    for strength in strengths:
-        start = int(round(999 * strength))
-        times = np.linspace(start, 0, steps + 1)[:-1].round().astype(int)
+    times = np.linspace(int(round(999 * strength)), 0, steps + 1)[:-1].round().astype(int)
+    out = []
+    for n, lat in enumerate(latents):
         rng = np.random.default_rng(seed)
-        x = latents0 + sig(times[0]) * rng.standard_normal(latents0.shape)
+        x = lat + sig(times[0]) * rng.standard_normal(lat.shape)
         for i, ts in enumerate(times):
             sigma = sig(ts)
             model_in = x / np.sqrt(sigma ** 2 + 1)
             ts_arr = np.array([ts] if len(ins["timestep"].shape) else ts, dtype=t_dtype)
-            out = unet.run(None, {"sample": model_in.astype(f_dtype), "timestep": ts_arr,
-                                  "encoder_hidden_states": e})[0].astype(np.float64)
+            o = unet.run(None, {"sample": model_in.astype(f_dtype), "timestep": ts_arr,
+                                "encoder_hidden_states": e})[0].astype(np.float64)
             if pred == "v_prediction":
                 a = ac[ts]
-                x0 = (np.sqrt(a) * model_in - np.sqrt(1 - a) * out) / np.sqrt(a)
+                x0 = (np.sqrt(a) * model_in - np.sqrt(1 - a) * o) / np.sqrt(a)
             else:
-                x0 = x - sigma * out
+                x0 = x - sigma * o
             x = x0 + sig(times[i + 1]) * (x - x0) / sigma if i < len(times) - 1 else x0
-        finals.append(x)
-        print(f"    strength {strength}: done ({time.time() - t:.0f}s)", flush=True)
+        out.append(x)
+        print(f"    {n + 1}/{len(latents)} done", flush=True)
     del unet
     gc.collect()
-    print(f"  unet:         {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+    return out
 
-    # 4. latents -> images
-    t = time.time()
+
+def _vae_decode(root: Path, latents: list) -> list:
+    import numpy as np
     vae = session(find_onnx(root, "vae_decoder"))
     vin = vae.get_inputs()[0]
-    images = []
-    for x in finals:
-        im = vae.run(None, {vin.name: (x / scale).astype(np_dtype(vin.type))})[0][0].astype(np.float32)
-        images.append(Image.fromarray(((im.transpose(1, 2, 0) + 1) * 127.5).clip(0, 255).astype(np.uint8)))
+    scale = read_json(root / "vae_decoder/config.json").get("scaling_factor", 0.18215)
+    out = []
+    for x in latents:
+        im = vae.run(None, {vin.name: (x / scale).astype(np_dtype(vin.type))})[0][0].astype(np.float64)
+        out.append(((im.transpose(1, 2, 0) + 1) * 127.5).clip(0, 255))
     del vae
-    print(f"  vae decoder:  {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
-    print(f"\nDONE in {time.time() - t_all:.0f}s, peak memory {peak_mb()} MB")
-    return [img] + images
+    gc.collect()
+    return out
+
+
+def _resize(arr, size):
+    """float RGB array -> (w, h)."""
+    import numpy as np
+    from PIL import Image
+    return np.asarray(Image.fromarray(arr.clip(0, 255).astype(np.uint8)).resize(size, Image.LANCZOS), np.float64)
+
+
+def _tile_starts(length: int) -> list[int]:
+    if length <= TILE:
+        return [0]
+    n = -(-(length - OVERLAP) // (TILE - OVERLAP))  # ceil
+    return sorted({int(round(v / 8)) * 8 for v in [i * (length - TILE) / (n - 1) for i in range(n)]})
+
+
+def _ramp(n: int):
+    import numpy as np
+    i = np.arange(n)
+    return np.clip(np.minimum(i + 1, n - i) / OVERLAP, 1e-3, 1.0)
+
+
+def _keep_colors(result, orig, amount: float):
+    """Puts back the original's colours (soft, so the 3D shading stays): LAB, low frequencies only."""
+    import numpy as np
+    from scipy import ndimage
+    from faceswap import _lab2rgb, _rgb2lab
+    sigma = max(1.5, max(orig.shape[:2]) / 400)
+    lab_r, lab_o = _rgb2lab(result), _rgb2lab(orig)
+    blur = lambda a: ndimage.gaussian_filter(a, (sigma, sigma, 0))
+    low_r, low_o = blur(lab_r), blur(lab_o)
+    w = np.array([0.3 * amount, amount, amount])  # brightness only a little, colour mostly
+    return _lab2rgb(lab_r + w * (low_o - low_r))
+
+
+def stylize_full(root: Path, photo: Path, out: Path, strength: float, prompt: str = STYLE_3D_PROMPT,
+                 steps: int = 2, seed: int = 42) -> None:
+    import numpy as np
+    from PIL import Image, ImageOps
+    from scipy import ndimage
+
+    t_all = time.time()
+    img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
+    sc = min(1.0, MAX_SIDE_3D / max(img.size))
+    W, H = max(8, int(img.width * sc) // 8 * 8), max(8, int(img.height * sc) // 8 * 8)
+    orig = np.asarray(img.resize((W, H), Image.LANCZOS), np.float64)
+    print(f"Photo {W}x{H}, strength {strength}")
+    cond = _text_embedding(root, prompt)
+
+    # pass 1: whole photo, padded (not cropped) to a square, at 512
+    side = max(W, H)
+    top, left = (side - H) // 2, (side - W) // 2
+    pads = ((top, side - H - top), (left, side - W - left), (0, 0))
+    mode = "reflect" if max(top, left) < min(W, H) else "edge"
+    square = _resize(np.pad(orig, pads, mode=mode), (TILE, TILE))
+    t = time.time()
+    styled = _vae_decode(root, _denoise(root, _vae_encode(root, [square]), cond, strength, steps, seed))[0]
+    base = _resize(styled, (side, side))[top:top + H, left:left + W]
+    print(f"  pass 1: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    # pass 2: back to full size + the original's fine detail, refined tile by tile
+    blur_sigma = max(1.0, side / TILE)
+    detail = orig - ndimage.gaussian_filter(orig, (blur_sigma, blur_sigma, 0))
+    base = (base + DETAIL * detail).clip(0, 255)
+    boxes = [(x, y) for y in _tile_starts(H) for x in _tile_starts(W)]
+    tiles = []
+    for x, y in boxes:
+        tile = base[y:y + TILE, x:x + TILE]
+        ph, pw = TILE - tile.shape[0], TILE - tile.shape[1]
+        if ph or pw:  # photo smaller than a tile: pad (cut off again after)
+            tile = np.pad(tile, ((0, ph), (0, pw), (0, 0)), mode="edge")
+        tiles.append(tile)
+    t = time.time()
+    print(f"  pass 2: {len(tiles)} tiles")
+    done = _vae_decode(root, _denoise(root, _vae_encode(root, tiles), cond, REFINE_STRENGTH, steps, seed + 1))
+    acc, wsum = np.zeros((H, W, 3)), np.zeros((H, W, 1))
+    for (x, y), tile in zip(boxes, done):
+        h, w = min(TILE, H - y), min(TILE, W - x)
+        wt = (_ramp(TILE)[:, None] * _ramp(TILE)[None, :])[:h, :w, None]
+        acc[y:y + h, x:x + w] += tile[:h, :w] * wt
+        wsum[y:y + h, x:x + w] += wt
+    result = acc / wsum
+    print(f"  pass 2: {time.time() - t:5.1f}s  (peak memory {peak_mb()} MB)")
+
+    result = _keep_colors(result, orig, COLOR_KEEP)
+    Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out)
+    print(f"\nDONE in {time.time() - t_all:.0f}s, peak memory {peak_mb()} MB -> {out}")
 
 
 def style3d_cmd(args: list[str]) -> None:
     if not args:
-        raise SystemExit("Usage: python gen_test.py 3d selfie.jpg [--strengths 0.4,0.55,0.7] [--steps 2]")
+        raise SystemExit("Usage: python gen_test.py 3d photo.jpg [--strengths 0.35,0.45,0.55]")
     photo = Path(args[0]).expanduser()
     if not photo.is_file():
         raise SystemExit(f"Photo not found: {photo}")
-    strengths, steps = STRENGTHS_3D, 2
+    strengths = STRENGTHS_3D
     for i, a in enumerate(args[1:], 1):
         if a == "--strengths" and i + 1 < len(args):
             strengths = tuple(float(s) for s in args[i + 1].split(","))
-        elif a == "--steps" and i + 1 < len(args):
-            steps = int(args[i + 1])
     root = fetch_model(DEFAULT_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
-    images = turbo_img2img(root, photo, strengths, steps=steps)
-
-    # one comparison sheet: original | each strength
-    from PIL import Image, ImageDraw
-    sheet = Image.new("RGB", (512 * len(images), 552), "white")
-    d = ImageDraw.Draw(sheet)
-    for i, (im, label) in enumerate(zip(images, ["original"] + [f"strength {s}" for s in strengths])):
-        sheet.paste(im, (i * 512, 40))
-        d.text((i * 512 + 10, 12), label, fill="black")
-    sheet.save(HERE / "gen_3d.jpg", quality=92)
-    print("Saved: gen_3d.jpg  ->  cp gen_3d.jpg ~/storage/downloads/")
+    for s in strengths:
+        stylize_full(root, photo, HERE / f"gen_3d_{int(s * 100)}.jpg", s)
+    print("Saved: " + " ".join(f"gen_3d_{int(s * 100)}.jpg" for s in strengths))
 
 
 # ---------------------------------------------------------------- scene + your face
@@ -778,7 +854,7 @@ if __name__ == "__main__":
         root3d = Path(sys.argv[2])
         if not (root3d / "vae_encoder").is_dir():  # first time: download the part that reads photos (~100MB)
             fetch_model(DEFAULT_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
-        turbo_img2img(root3d, Path(sys.argv[3]), (float(sys.argv[5]),))[1].save(sys.argv[4])
+        stylize_full(root3d, Path(sys.argv[3]), Path(sys.argv[4]), float(sys.argv[5]))
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:

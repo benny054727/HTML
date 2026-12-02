@@ -1,4 +1,4 @@
-"""תמונה -> דמות 3D מצוירת (SD-Turbo img2img, בטלפון).
+"""תמונה -> אותה תמונה בסגנון 3D (SD-Turbo img2img, בטלפון): אותו אדם, רקע, מסגור וגודל.
 
 משתמש באותו מודל של 'יצירה עם AI'. בפעם הראשונה מוריד עוד חלק קטן שלו (vae_encoder, ~100MB).
 """
@@ -14,8 +14,8 @@ from PIL import Image
 import aigen
 import gen_test
 
-DEFAULT_STRENGTH = 0.55   # כמה לצייר מחדש: נמוך = דומה יותר לתמונה, גבוה = יותר 3D
-MIN_STRENGTH, MAX_STRENGTH, STEP = 0.25, 0.85, 0.15
+DEFAULT_STRENGTH = 0.45   # כמה לצייר מחדש: נמוך = דומה יותר לתמונה, גבוה = יותר 3D
+MIN_STRENGTH, MAX_STRENGTH, STEP = 0.25, 0.75, 0.1
 
 
 class Cancelled(Exception):
