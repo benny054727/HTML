@@ -1,0 +1,23 @@
+# start
+[111] MSG 🎨 יצירה עם AI /  / 1️⃣ שלח עכשיו תמונה של הפנים - אותן אשים בתמונה שתיווצר. / (הכל נוצר כאן בטלפון, בלי לשלוח לשום שירות חיצוני) /  / ⚠️ השתמש רק בתמונות וסרטונים של אנשים שהסכימו לכך. || ❌ ביטול<cancel>
+# photo of the face
+[111] MSG ✅ קיבלתי. /  / 2️⃣ עכשיו כתוב באנגלית מה אתה רוצה בתמונה. למשל: / • on a beach at sunset / • as an astronaut on the moon / • in a suit at a wedding / • as a superhero, comic book style || ❌ ביטול<cancel>
+# photo instead of text
+[111] MSG ✏️ עכשיו צריך לכתוב תיאור (באנגלית), לא לשלוח תמונה. || ❌ ביטול<cancel>
+# hebrew
+[111] MSG ✏️ בינתיים צריך לכתוב את התיאור באנגלית (המודל לא מבין עברית). נסה שוב: || ❌ ביטול<cancel>
+# too long
+[111] MSG ✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים): || ❌ ביטול<cancel>
+# blocked
+[111] MSG 😕 את התיאור הזה אני לא יוצר עם פנים של אדם אמיתי. נסה תיאור אחר: || ❌ ביטול<cancel>
+#   state: step=aiprompt
+# again uses the saved face
+[111] MSG ✅ קיבלתי. /  / 2️⃣ עכשיו כתוב באנגלית מה אתה רוצה בתמונה. למשל: / • on a beach at sunset / • as an astronaut on the moon / • in a suit at a wedding / • as a superhero, comic book style || ❌ ביטול<cancel>
+#   state: step=aiprompt
+# 2nd start shows the saved face
+[111] PHOTO 480x640 🎨 יצירה עם AI /  / 1️⃣ שלח עכשיו תמונה של הפנים - אותן אשים בתמונה שתיווצר. / (הכל נוצר כאן בטלפון, בלי לשלוח לשום שירות חיצוני) /  / 🙂 או להשתמש בפנים מהפעם הקודמת: /  / ⚠️ השתמש רק בתמונות וסרטונים של אנשים שהסכימו לכך. || 🙂 להשתמש בפנים האלה<src:last> | ❌ ביטול<cancel>
+# use it
+  (popup: 🙂 משתמש בפנים הקודמות)
+  ~buttons: (removed)
+[111] MSG ✅ קיבלתי. /  / 2️⃣ עכשיו כתוב באנגלית מה אתה רוצה בתמונה. למשל: / • on a beach at sunset / • as an astronaut on the moon / • in a suit at a wedding / • as a superhero, comic book style || ❌ ביטול<cancel>
+#   state: step=aiprompt

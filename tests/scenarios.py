@@ -1,0 +1,407 @@
+"""תרחישי הבדיקה: כל תרחיש = שיחה עם הבוט, מההתחלה ועד התוצאה.
+
+BASIC - רצים תמיד (בלי מודלים אמיתיים ובלי תמונות אישיות). התמלילים שלהם נשמרים ב-tests/golden.
+LOCAL - צריכים את מודלי הפנים ותמונות שלך (BOT_MODELS, BOT_TEST_PHOTOS). התמלילים שלהם נשמרים רק
+        אצלך, ב-tests/golden_local (לא עולה לגיטהאב - יש בהם פרטים מהתמונות שלך).
+"""
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+import fakes
+from harness import OWNER, Harness, User, temp_dirs
+
+STRANGER, FRIEND = User(222, "Stranger", "stranger1"), User(333, "Friend")
+
+
+class Env:
+    """קבצים שהתרחישים צריכים."""
+
+    def __init__(self, work: Path, photos: Path | None, models: Path | None):
+        self.work, self.photos, self.models = work, photos, models
+        self.p = [fakes.photo(work / f"p{i}.jpg", i) for i in range(1, 4)]
+        self.wide = fakes.photo(work / "wide.jpg", 9, (800, 450))
+        self.music = fakes.audio(work / "music.mp3")
+        self.video = fakes.video(work / "clip.mp4")
+        self.sd = fakes.sd_model(work / "sd") if fakes.has_onnx() else None
+
+    def photo(self, name: str) -> Path:
+        return self.photos / name
+
+
+async def _left(h: Harness, before: set) -> None:
+    h.t.note(f"  temp dirs left: {len(temp_dirs() - before)}")
+
+
+# ---------------- BASIC ----------------
+
+async def menus(h: Harness, env: Env) -> None:
+    h.section("/start");                await h.say("/start")
+    h.section("random text -> home");   await h.say("שלום")
+    h.section("bottom home button");    await h.say(h.bot.HOME_TEXT)
+    for g in ("swap", "create", "stories", "settings"):
+        h.section(f"group {g}");        await h.press(f"grp:{g}")
+    for m in ("enhance", "color", "vmode", "glasses"):
+        h.section(f"settings {m}");     await h.press(f"menu:{m}")
+    h.section("change settings")
+    for d in ("set:enhance:gpen1024", "set:color:30", "set:vmode:quality", "set:glasses:auto"):
+        await h.press(d)
+    h.section("press the selected option again"); await h.press("set:color:30")
+    h.section("bad value ignored");     await h.press("set:enhance:nope")
+    h.section("settings show new values"); await h.press("grp:settings")
+    h.section("group from under a photo"); await h.press("grp:create", "photo")
+    h.section("settings from under a photo"); await h.press("menu:color", "photo")
+    h.section("home from under a photo"); await h.press("home", "photo")
+    h.section("help");                  await h.press("help")
+    h.section("/help");                 await h.say("/help")
+    h.section("/id");                   await h.say("/id")
+    h.section("text commands")
+    for cmd in ("/enhance", "/enhance xyz", "/enhance gfpgan", "/color", "/color 45", "/color 200", "/color abc",
+                "/videomode", "/videomode fast", "/glasses", "/glasses always", "/glasses x"):
+        await h.say(cmd)
+    h.section("stop with nothing running"); await h.press("stop")
+    h.section("cancel");                await h.press("go:photo"); await h.press("cancel")
+    h.section("cancel under a photo");  await h.press("go:photo"); await h.press("cancel", "photo")
+    h.section("/cancel");               await h.say("/cancel")
+    h.section("text while waiting for a file"); await h.press("go:photo"); await h.say("hi")
+    h.section("photo with no flow");    await h.say("/cancel"); await h.photo(env.p[0])
+    h.section("video with no flow");    await h.video(env.video)
+    h.section("audio with no flow");    await h.audio(env.music)
+    h.section("old buttons with no flow")
+    for d in ("src:last", "pick:1", "vpick:1", "vjob:go", "spick:5:1", "cpick:5:1", "story:done", "chat:done",
+              "3d:less"):
+        await h.press(d, "photo")
+    h.section("commands /swap /swapvideo /ai /anime /story")
+    for c in ("/swap", "/swapvideo", "/ai", "/anime", "/story"):
+        await h.say(c)
+    h.section("anime style picked");    await h.press("anime:ghibli"); h.state()
+    h.section("anime unknown style");   await h.press("anime:nope")
+
+
+async def access(h: Harness, env: Env) -> None:
+    bot = h.bot
+    path = env.work / "access_test.json"
+    path.unlink(missing_ok=True)
+    import access as access_mod
+    bot.ACCESS = access_mod.Access(path)
+    await bot.post_init(h.ctx().application)
+    code = bot.ACCESS.claim_code
+    h.section(f"startup with no owner: claim code is 6 digits = {code.isdigit() and len(code) == 6}")
+    h.section("stranger before owner set");     h.t.note(await h.say("/start", STRANGER))
+    h.section("stranger presses a button");     h.t.note(await h.press("go:photo", user=STRANGER))
+    for _ in range(4):
+        await h.say("/claim 000000", STRANGER)
+    h.section("5th wrong code -> new code");    await h.say("/claim 000001", STRANGER)
+    h.t.note(f"  code changed: {bot.ACCESS.claim_code != code}")
+    h.section("old code no longer works");      h.t.note(await h.say(f"/claim {code}"))
+    h.section("owner claims with new code");    h.t.note(await h.say(f"/claim {bot.ACCESS.claim_code}"))
+    h.t.note(f"  access.json: {json.loads(path.read_text())}")
+    h.section("owner /claim again");            await h.say("/claim 123")
+    h.section("stranger claims after owner");   h.t.note(await h.say("/claim 999999", STRANGER))
+    h.section("stranger /start -> request");    h.t.note(await h.say("/start", STRANGER))
+    h.section("stranger again -> no duplicate"); h.t.note(await h.say("hello", STRANGER))
+    h.section("stranger presses approve himself"); h.t.note(await h.press("acc:ok:222", user=STRANGER))
+    h.section("owner rejects stranger");        await h.press("acc:no:222")
+    h.section("blocked stranger is ignored");   h.t.note(await h.say("/start", STRANGER))
+    h.section("friend writes");                 await h.say("/start", FRIEND)
+    h.section("owner approves friend");         await h.press("acc:ok:333")
+    h.section("friend now allowed");            await h.say("/start", FRIEND)
+    h.section("friend tries /users");           await h.say("/users", FRIEND)
+    h.section("friend presses an access button"); await h.press("acc:rm:111", user=FRIEND)
+    h.section("owner /users");                  await h.say("/users")
+    h.section("owner unblocks stranger");       await h.press("acc:unblock:222")
+    h.section("unblocked stranger asks again"); await h.say("/start", STRANGER)
+    h.section("owner removes friend");          await h.press("acc:rm:333")
+    h.section("removed friend asks again");     await h.say("/start", FRIEND)
+    h.t.note(f"  final access.json: {json.loads(path.read_text())}")
+    bot.ACCESS = access_mod.Access(path)
+    h.section(f"after restart: owner={bot.ACCESS.owner}, no new code={bot.ACCESS.claim_code is None}")
+    await bot.post_init(h.ctx().application)
+
+
+async def story_plain(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    h.section("start");                 await h.press("go:story")
+    h.section("plain story");           await h.press("story:type:plain")
+    h.section("text before a photo");   await h.say("שורה בלי תמונה")
+    h.section("done with no photos");   await h.press("story:done")
+    h.section("photo 1 with caption");  await h.photo(env.p[0], "יום ראשון בים")
+    h.section("photo 2, line after");   await h.photo(env.p[1]); await h.say("ואז הלכנו הביתה")
+    h.section("too long line");         await h.say("א" * 201)
+    h.section("photo 3 + undo");        await h.photo(env.wide); await h.press("story:undo")
+    h.section("video during story");    await h.video(env.video)
+    h.section("done, then back");       await h.press("story:done"); await h.press("story:back")
+    h.section("done");                  await h.press("story:done")
+    h.section("photo during music step"); await h.photo(env.p[2])
+    h.section("music button");          await h.press("story:music")
+    h.section("send music -> video");   await h.audio(env.music)
+    h.state()
+    await _left(h, before)
+    h.section("stale story button");    await h.press("story:done")
+    h.section("again, no music")
+    await h.press("go:story"); await h.press("story:type:plain")
+    await h.photo(env.p[2], "רק תמונה אחת"); await h.press("story:done"); await h.press("story:nomusic")
+    await _left(h, before)
+
+
+async def chat_plain(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    h.section("start");                 await h.press("go:chat")
+    h.section("bad names");             await h.say("רק שם אחד בלי פסיק כאן")
+    h.section("photo before names");    await h.photo(env.p[0])
+    h.section("names without comma");   await h.say("דני מיכל")
+    h.section("no face swap");          await h.press("chat:face:none")
+    h.section("break before messages"); await h.press("chat:break")
+    h.section("msg 1");                 await h.say("היי מיכל! 😀 מה קורה?")
+    h.section("msg 2 (auto other side)"); await h.say("הכל טוב, ואצלך? OK see you")
+    h.section("emoji only");            await h.say("😀")
+    h.section("too long");              await h.say("ב" * 301)
+    h.section("force side 1");          await h.press("chat:side:1"); await h.say("ספר לי הכל")
+    h.section("photo with caption");    await h.photo(env.p[1], "הנה אני")
+    h.section("new screen");            await h.press("chat:break")
+    h.section("photo without caption"); await h.photo(env.wide)
+    h.section("video during chat");     await h.video(env.video)
+    h.section("add + undo");            await h.say("זה יימחק"); await h.press("chat:undo")
+    h.section("done");                  await h.press("chat:done")
+    h.section("back");                  await h.press("chat:back")
+    h.section("done again");            await h.press("chat:done")
+    h.section("photo in music step");   await h.photo(env.p[2])
+    h.section("make (no music)");       await h.press("chat:nomusic")
+    await _left(h, before)
+    h.section("stale chat button");     await h.press("chat:undo")
+    h.section("2nd time: last names button"); await h.press("go:chat"); await h.press("chat:lastnames")
+    h.section("face side 0, no saved face"); await h.press("chat:face:0")
+    h.section("cancel");                await h.press("cancel")
+
+
+async def chat_limit(h: Harness, env: Env) -> None:
+    """מגבלת מסכים: כל תמונה = מסך משלה, אז אחרי 40 תמונות אין מקום."""
+    import chatstory
+    await h.press("go:chat"); await h.say("א, ב"); await h.press("chat:face:none")
+    for i in range(chatstory.MAX_SCREENS // 2):
+        await h.photo(env.p[i % 3])
+    h.t.keep_last(0, 0)
+    h.section(f"after {chatstory.MAX_SCREENS // 2} photos: one more")
+    await h.photo(env.p[0])
+    h.section("text after the limit");  await h.say("עוד")
+    h.section("undo");                  await h.press("chat:undo")
+
+
+async def ai_checks(h: Harness, env: Env) -> None:
+    h.section("start");                 await h.press("go:ai")
+    h.section("photo of the face");     await h.photo(env.p[0])
+    h.section("photo instead of text"); await h.photo(env.p[1])
+    h.section("hebrew");                await h.say("על חוף הים")
+    h.section("too long");              await h.say("a" * 301)
+    h.section("blocked");               await h.say("naked on a beach")
+    h.state()
+    h.section("again uses the saved face"); await h.press("ai:again")
+    h.state()
+    h.section("2nd start shows the saved face"); await h.press("go:ai")
+    h.section("use it");                await h.press("src:last", "photo")
+    h.state()
+
+
+async def style_3d(h: Harness, env: Env) -> None:
+    import aigen
+    import style3d
+    before = temp_dirs()
+    old = aigen.MODEL_DIR
+    try:
+        aigen.MODEL_DIR = env.work / "no_model"
+        h.section("model missing");     await h.press("go:3d"); await h.photo(env.p[0])
+        h.state()
+        if env.sd is None:
+            h.section("(fake model needs the onnx library - skipped)")
+            return
+        aigen.MODEL_DIR = env.sd
+        h.section("start");             await h.press("go:3d")
+        h.section("video instead of a photo"); await h.video(env.video)
+        h.section("photo -> result");   await h.photo(env.wide)
+        h.state(strength=h.ctx().chat_data["last_3d"]["strength"])
+        h.section("more 3D");           await h.press("3d:more", "photo")
+        h.section("more 3D");           await h.press("3d:more", "photo")
+        h.section("more 3D (max)");     await h.press("3d:more", "photo")
+        h.section("less x5 -> min (only the last result is kept here)")
+        n = len(h.t.lines)
+        for _ in range(5):
+            await h.press("3d:less", "photo")
+        h.t.keep_last(n, 2)
+        h.section("stop while drawing")
+        orig = style3d.subprocess.Popen
+        style3d.subprocess.Popen = lambda cmd, **k: orig([cmd[0], "-c", "import time; time.sleep(30)"], **k)
+        try:
+            task = asyncio.create_task(h.press("3d:more", "photo"))
+            await asyncio.sleep(1.5)
+            t = time.monotonic()
+            await h.press("stop")
+            await task
+            h.t.note(f"  stopped quickly: {time.monotonic() - t < 5}")
+        finally:
+            style3d.subprocess.Popen = orig
+        await _left(h, before)
+        h.section("no last photo");     h.ctx().chat_data.pop("last_3d"); await h.press("3d:less", "photo")
+        h.state()
+    finally:
+        aigen.MODEL_DIR = old
+
+
+async def startup(h: Harness, env: Env) -> None:
+    import tempfile
+    stale = Path(tempfile.mkdtemp(prefix="swapvideo_"))
+    (stale / "x").write_text("x")
+    await h.bot.post_init(h.ctx().application)
+    h.section(f"startup removes leftover temp dirs: {not stale.exists()}")
+    h.section("shutdown stops running work")
+    import threading
+    ev = threading.Event()
+    h.bot._active_cancels.add(ev)
+    await h.bot.post_stop(None)
+    h.bot._active_cancels.discard(ev)
+    h.t.note(f"  stop signal sent: {ev.is_set()}")
+
+
+# ---------------- LOCAL (מודלים + תמונות שלך) ----------------
+
+async def photo_swap(h: Harness, env: Env) -> None:
+    h.section("1st time");              await h.press("go:photo")
+    h.section("selfie");                await h.photo(env.photo("source.jpg"))
+    h.section("target -> result");      await h.photo(env.photo("target.jpg"))
+    h.section("2nd time shows the saved face"); await h.press("go:photo", "photo")
+    h.section("use it");                await h.press("src:last", "photo")
+    h.section("video instead of target"); await h.video(env.photo("video.mp4"))
+    h.section("target -> result");      await h.photo(env.photo("target.jpg"))
+    h.section("no face in target");     await h.press("go:photo"); await h.press("src:last", "photo")
+    await h.photo(env.p[0])
+    h.section("group photo -> pick");   await h.press("go:photo"); await h.press("src:last", "photo")
+    await h.photo(env.photo("group.jpg"))
+    h.section("photo while picking");   await h.photo(env.photo("target.jpg"))
+    h.section("pick 2");                await h.press("pick:2", "photo")
+    h.section("stale pick");            await h.press("pick:1", "photo")
+    h.section("group -> all");          await h.press("go:photo"); await h.press("src:last", "photo")
+    await h.photo(env.photo("group.jpg")); await h.press("pick:all", "photo")
+    h.section("enhance off + color 0")
+    await h.press("set:enhance:off"); await h.press("set:color:0")
+    await h.press("go:photo"); await h.press("src:last", "photo"); await h.photo(env.photo("target.jpg"))
+    h.section("missing enhancer model (restore)")
+    await h.press("set:enhance:restore"); await h.press("go:photo"); await h.press("src:last", "photo")
+    await h.photo(env.photo("target.jpg"))
+
+
+async def video_swap(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    vid = env.photo("video.mp4")
+    h.section("start + selfie");        await h.press("go:video"); await h.photo(env.photo("source.jpg"))
+    h.section("photo instead of video"); await h.photo(env.photo("target.jpg"))
+    h.section("video -> preview");      await h.video(vid)
+    h.section("continue -> full video"); await h.press("vjob:go", "photo")
+    await _left(h, before)
+    h.section("continue again (stale)"); await h.press("vjob:go", "photo")
+    h.section("preview -> cancel")
+    await h.press("go:video"); await h.press("src:last", "photo"); await h.video(vid)
+    await h.press("vjob:no", "photo")
+    await _left(h, before)
+    h.section("start something else while a preview waits")
+    await h.press("go:video"); await h.press("src:last", "photo"); await h.video(vid)
+    await h.press("go:photo")
+    await _left(h, before)
+    h.section("stop while the preview is prepared")
+    await h.press("go:video"); await h.press("src:last", "photo")
+    task = asyncio.create_task(h.video(vid))
+    await asyncio.sleep(1.0)
+    await h.press("stop")
+    await task
+    await _left(h, before)
+    h.section("/cancel during the full video")
+    await h.press("go:video"); await h.press("src:last", "photo"); await h.video(vid)
+    task = asyncio.create_task(h.press("vjob:go", "photo"))
+    await asyncio.sleep(3)
+    await h.say("/cancel")
+    await task
+    await _left(h, before)
+    noface = env.photos / "noface.mp4"
+    if noface.exists():
+        h.section("video with no face")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.video(noface)
+        await _left(h, before)
+    group = env.photos / "group.mp4"
+    if group.exists():
+        h.section("group video -> pick 1 -> preview")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.video(group)
+        await h.press("vpick:1", "photo")
+        h.section("stale pick");        await h.press("vpick:2", "photo")
+        await h.press("vjob:no", "photo")
+        await _left(h, before)
+
+
+async def story_face(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    h.section("start face story");      await h.press("go:story"); await h.press("story:type:face")
+    h.section("face");                  await h.photo(env.photo("source.jpg"))
+    h.section("photo 1 (one face)");    await h.photo(env.photo("target.jpg"), "אני בטיול")
+    h.section("photo 2 (no face)");     await h.photo(env.p[0], "נוף")
+    h.section("photo 3 (group)");       await h.photo(env.photo("group.jpg"))
+    mid = h.ctx().user_data["story"][-1]["mid"]
+    h.section("done before picking");   await h.press("story:done")
+    h.section("pick 2");                await h.press(f"spick:{mid}:2", "photo")
+    h.section("line for photo 3");      await h.say("כולם ביחד")
+    h.section("photo 4 (group again) -> recognized"); await h.photo(env.photo("group.jpg"))
+    mid4 = h.ctx().user_data["story"][-1]["mid"]
+    h.section("redo");                  await h.press(f"spick:{mid4}:redo", "photo")
+    h.section("pick all");              await h.press(f"spick:{mid4}:all", "photo")
+    h.section("done");                  await h.press("story:done")
+    h.section("make");                  await h.press("story:nomusic")
+    await _left(h, before)
+    h.section("2nd time uses the saved face"); await h.press("go:story"); await h.press("story:type:face")
+    await h.press("src:last", "photo"); h.state()
+
+
+async def chat_face(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    await h.press("go:chat"); await h.say("דני, מיכל")
+    h.section("face = דני");            await h.press("chat:face:0")
+    h.section("face photo");            await h.photo(env.photo("source.jpg"))
+    h.section("msg 1");                 await h.say("היי מיכל!")
+    h.section("msg 2");                 await h.say("היי דני")
+    h.section("photo דני (one face)");  await h.photo(env.photo("target.jpg"), "הנה אני בטיול")
+    h.section("photo מיכל (not swapped)"); await h.photo(env.photo("target.jpg"), "וזאת אני")
+    h.section("group photo דני");       await h.press("chat:break"); await h.photo(env.photo("group.jpg"))
+    mid = h.ctx().user_data["chat_msgs"][-1]["mid"]
+    h.section("done before pick");      await h.press("chat:done")
+    h.section("pick 2");                await h.press(f"cpick:{mid}:2", "photo")
+    h.section("done");                  await h.press("chat:done")
+    h.section("music");                 await h.press("chat:music"); await h.audio(env.music)
+    await _left(h, before)
+
+
+async def ai_create(h: Harness, env: Env) -> None:
+    import aigen
+    if env.sd is None:
+        h.section("(fake model needs the onnx library - skipped)")
+        return
+    old = aigen.MODEL_DIR
+    aigen.MODEL_DIR = env.sd
+    try:
+        h.section("fake model makes no face -> image without swap")
+        await h.press("go:ai"); await h.photo(env.photo("source.jpg")); await h.say("on a beach at sunset")
+        h.section("no face in the source photo")
+        await h.press("go:ai"); await h.photo(env.p[0]); await h.say("on a beach")
+    finally:
+        aigen.MODEL_DIR = old
+
+
+async def anime_flow(h: Harness, env: Env) -> None:
+    before = temp_dirs()
+    h.section("styles");                await h.press("go:anime")
+    h.section("pick ghibli");           await h.press("anime:ghibli")
+    h.section("photo -> result");       await h.photo(env.photo("source.jpg"))
+    h.section("again (same style)");    await h.press("anime:ghibli", "photo")
+    h.section("video -> result");       await h.video(env.photo("video.mp4"))
+    h.section("anime: no face needed");  await h.press("anime:hayao", "video"); await h.photo(env.p[0])
+    await _left(h, before)
+
+
+BASIC = [menus, access, story_plain, chat_plain, chat_limit, ai_checks, style_3d, startup]
+LOCAL = [photo_swap, video_swap, story_face, chat_face, ai_create, anime_flow]

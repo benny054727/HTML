@@ -1,0 +1,76 @@
+  (commands: 12 for all)
+# startup with no owner: claim code is 6 digits = True
+# stranger before owner set
+[222] MSG 🔒 הבוט עוד לא הוגדר. / הבעלים צריך לשלוח לבוט את קוד ההגדרה שמופיע ב-Termux (/claim ...).
+# STOPPED
+# stranger presses a button
+  (popup: 🔒 אין הרשאה)
+# STOPPED
+[222] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
+[222] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
+[222] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
+[222] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
+# 5th wrong code -> new code
+[222] MSG ❌ קוד שגוי יותר מדי פעמים. נוצר קוד חדש - ראה ב-Termux.
+#   code changed: True
+# old code no longer works
+[111] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
+# ok
+# owner claims with new code
+  (commands: 13 for chat 111)
+[111] MSG 👑 מעולה! אתה הבעלים של הבוט. /  / • רק אתה ומי שתאשר יכולים להשתמש בו. / • כשמישהו אחר יכתוב לבוט, תקבל בקשה עם כפתורי אישור/דחייה. / • ניהול משתמשים: /users
+[111] MSG 🏠 מה תרצה לעשות? || 🔄 החלפת פנים<grp:swap> | 🎨 יצירה וסגנון<grp:create> | 📖 סיפורים<grp:stories> | ⚙️ הגדרות<grp:settings> | ❓ עזרה<help>
+# ok
+#   access.json: {'owner': 111, 'allowed': {'111': 'Owner'}, 'blocked': {}}
+# owner /claim again
+[111] MSG 👑 אתה כבר הבעלים של הבוט.
+# stranger claims after owner
+[222] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+[111] MSG 🔔 בקשת גישה חדשה: / Stranger (@stranger1) / ID: 222 || ✅ אשר<acc:ok:222> | ❌ דחה<acc:no:222>
+# STOPPED
+# stranger /start -> request
+[222] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+# STOPPED
+# stranger again -> no duplicate
+[222] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+# STOPPED
+# stranger presses approve himself
+  (popup: 🔒 אין לך הרשאה)
+# STOPPED
+# owner rejects stranger
+  (popup: ❌ נדחה)
+  ~edit-text: ❌ דחית את Stranger (@stranger1) (אפשר לבטל ב-/users)
+# blocked stranger is ignored
+# STOPPED
+# friend writes
+[333] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+[111] MSG 🔔 בקשת גישה חדשה: / Friend / ID: 333 || ✅ אשר<acc:ok:333> | ❌ דחה<acc:no:333>
+# owner approves friend
+  (popup: ✅ אושר)
+  ~edit-text: ✅ אישרת את Friend
+[333] MSG ✅ קיבלת גישה לבוט! שלח /start
+# friend now allowed
+[333] MSG שלום Friend! 👋 / אני בוט להחלפת פנים בתמונות ובסרטונים. / ⚠️ השתמש רק בתמונות וסרטונים של אנשים שהסכימו לכך.
+[333] MSG 🏠 מה תרצה לעשות? || 🔄 החלפת פנים<grp:swap> | 🎨 יצירה וסגנון<grp:create> | 📖 סיפורים<grp:stories> | ⚙️ הגדרות<grp:settings> | ❓ עזרה<help>
+# friend tries /users
+[333] MSG 🔒 רק הבעלים יכול לנהל משתמשים.
+# friend presses an access button
+  (popup: 🔒 רק הבעלים)
+# owner /users
+[111] MSG 👑 בעלים: Owner /  / ✅ מורשים (1): / • Friend /  / ⛔ חסומים (1): / • Stranger (@stranger1) || 🚫 הסר: Friend<acc:rm:333> | ♻️ בטל חסימה: Stranger (@stranger1<acc:unblock:222> | 🏠 תפריט ראשי<home>
+# owner unblocks stranger
+  (popup: עודכן)
+  ~edit-text: 👑 בעלים: Owner /  / ✅ מורשים (1): / • Friend || 🚫 הסר: Friend<acc:rm:333> | 🏠 תפריט ראשי<home>
+# unblocked stranger asks again
+[222] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+[111] MSG 🔔 בקשת גישה חדשה: / Stranger (@stranger1) / ID: 222 || ✅ אשר<acc:ok:222> | ❌ דחה<acc:no:222>
+# owner removes friend
+  (popup: עודכן)
+  ~edit-text: 👑 בעלים: Owner /  / ✅ אין משתמשים מורשים נוספים. || 🏠 תפריט ראשי<home>
+# removed friend asks again
+[333] MSG 🔒 אין לך הרשאה להשתמש בבוט הזה. / שלחתי בקשה לבעלים - אם יאשר, תקבל הודעה.
+[111] MSG 🔔 בקשת גישה חדשה: / Friend / ID: 333 || ✅ אשר<acc:ok:333> | ❌ דחה<acc:no:333>
+#   final access.json: {'owner': 111, 'allowed': {'111': 'Owner'}, 'blocked': {}}
+# after restart: owner=111, no new code=True
+  (commands: 12 for all)
+  (commands: 13 for chat 111)

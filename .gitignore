@@ -11,3 +11,4 @@ gen_models/
 gen_test.png
 gen_scene.png
 gen_face.png
+tests/golden_local/
