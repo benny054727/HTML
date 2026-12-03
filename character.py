@@ -1,7 +1,7 @@
 """דמות AI: יוצר דיוקן ריאליסטי של אדם שלא קיים, לפי תיאור (הכל בטלפון).
 
 שלבים:
-1. LCM-Dreamshaper (4 צעדים) יוצר תמונה לאורך, 512x768
+1. Realistic-LCM (4 צעדים) יוצר תמונה לאורך, 512x768 (אם עוד לא הורד: Dreamshaper, הישן)
 2. Real-ESRGAN מגדיל פי 2 (1024x1536), אם המודל הורד
 3. GPEN מחדד את הפנים (עיניים, עור, שיער), אם המודל הורד
 
@@ -20,10 +20,11 @@ from PIL import Image
 import aigen
 import imagegen
 
-ROOT = imagegen.MODELS / imagegen.CHAR_REPO.replace("/", "__")
+ROOT = imagegen.MODELS / imagegen.CHAR_REPO.replace("/", "__")          # ריאליסטי (כמו צילום)
+OLD_ROOT = imagegen.MODELS / imagegen.CHAR_OLD_REPO.replace("/", "__")  # הראשון (יותר ציורי)
 WIDTH, HEIGHT = 512, 768
-PROMPT = ("{scene}, portrait photo, highly detailed face, detailed eyes, natural skin texture, sharp focus, "
-          "soft cinematic lighting, shallow depth of field, 85mm, professional photography, fully clothed")
+PROMPT = ("RAW photo, {scene}, portrait photograph, natural skin texture with pores, detailed eyes, "
+          "sharp focus, soft natural light, shallow depth of field, 85mm lens, DSLR, film grain, fully clothed")
 UPSCALER = "real_esrgan_x2.onnx"
 TILE, PAD = 256, 32  # ההגדלה נעשית בחלקים קטנים - חוסך זיכרון
 MAX_FACES = 3
@@ -33,9 +34,17 @@ class Cancelled(Exception):
     """המשתמש עצר."""
 
 
-def model_ready(root: Path | None = None) -> bool:
-    root = root or ROOT
+def _ready(root: Path) -> bool:
     return (root / "unet").is_dir() and (root / "vae_decoder").is_dir()
+
+
+def pick_root() -> Path:
+    """המודל הריאליסטי אם הורד, אחרת הישן."""
+    return ROOT if _ready(ROOT) or not _ready(OLD_ROOT) else OLD_ROOT
+
+
+def model_ready(root: Path | None = None) -> bool:
+    return _ready(root or pick_root())
 
 
 def _generate(root: Path, prompt: str, seed: int, out: Path, cancel=None) -> None:
@@ -100,7 +109,7 @@ def load_swapper_if_possible():
 
 def make(swapper, scene: str, workdir: Path, seed: int, cancel=None, root: Path | None = None) -> tuple[bytes, float]:
     """מחזיר (JPEG עם סימון AI, שניות). swapper=None: בלי חידוד פנים (אם אין מודלי פנים)."""
-    root = root or ROOT
+    root = root or pick_root()
     if not model_ready(root):
         raise aigen.ModelMissing()
     started = time.monotonic()

@@ -107,7 +107,7 @@ python translate.py get
 
 ## דמות AI
 יוצר תמונה ריאליסטית (דיוקן) של אדם שלא קיים, לפי תיאור בעברית או באנגלית. בלי פנים של אף אחד אמיתי.
-1. LCM-Dreamshaper יוצר תמונה לאורך, 512x768 (4 צעדים)
+1. Realistic-LCM יוצר תמונה לאורך, כמו צילום, 512x768 (4 צעדים)
 2. Real-ESRGAN מגדיל פי 2, ל-1024x1536 (מורד עם `download_models.py`)
 3. GPEN מחדד את הפנים (אם מודלי הפנים הורדו)
 
@@ -143,7 +143,7 @@ python imagegen.py char "a young woman with long brown hair, smiling, in a cafe"
 | `flow_chat.py` | סיפור בהודעות |
 | `faceswap.py`, `video.py` | המנוע של החלפת הפנים (תמונה / סרטון) |
 | `imagegen.py`, `aigen.py`, `style3d.py` | יצירת תמונות (SD-Turbo), יצירה עם AI, 3D |
-| `character.py` | דמות AI (LCM-Dreamshaper + הגדלה + חידוד פנים) |
+| `character.py` | דמות AI (Realistic-LCM + הגדלה + חידוד פנים) |
 | `translate.py` | תרגום מעברית לאנגלית בטלפון |
 | `anime.py`, `story.py`, `chatstory.py` | אנימה, סרטון סיפור, סרטון שיחה |
 | `access.py` | מי מורשה להשתמש בבוט |
