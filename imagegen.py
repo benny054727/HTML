@@ -595,7 +595,5 @@ if __name__ == "__main__":
     elif len(sys.argv) > 7 and sys.argv[1] == "_gen2":  # used by the bot (character.py): root seed out w h prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[7:]), 4, int(sys.argv[3]), Path(sys.argv[4]),
                  int(sys.argv[5]), int(sys.argv[6]))
-    elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
-        generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:
         print(__doc__)

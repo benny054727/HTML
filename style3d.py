@@ -1,6 +1,6 @@
 """תמונה -> אותה תמונה בסגנון 3D (SD-Turbo img2img, בטלפון): אותו אדם, רקע, מסגור וגודל.
 
-משתמש באותו מודל של 'יצירה עם AI'. בפעם הראשונה מוריד עוד חלק קטן שלו (vae_encoder, ~100MB).
+מודל SD-Turbo (python imagegen.py run). בפעם הראשונה מוריד עוד חלק קטן שלו (vae_encoder, ~100MB).
 """
 
 import subprocess

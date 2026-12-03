@@ -2,7 +2,7 @@
 
 כאן: הפעלה, תפריטים, הרשאות, והפניית כל הודעה/כפתור לחלק המתאים:
   flow_swap.py   - החלפת פנים בתמונה ובסרטון
-  flow_create.py - יצירה עם AI, תמונה ל-3D, אנימה
+  flow_create.py - דמות AI, תמונה ל-3D, אנימה
   flow_story.py  - סיפור בסרטון (ובחירת אדם בתמונה קבוצתית)
   flow_chat.py   - סיפור בהודעות
   common.py      - הגדרות, כפתורים ועזרים משותפים
@@ -39,8 +39,7 @@ from flow_chat import (
     chat_add, chat_button, _chat_intro, chat_kb, chat_make, CHAT_MUSIC_KB, chat_set_names, chat_start,
 )
 from flow_create import (
-    AI_PROMPT_TEXT, again_char, anime_photo, anime_video, on_ai_prompt, on_char_prompt, run_3d, show_anime_styles,
-    start_char,
+    again_char, anime_photo, anime_video, on_char_prompt, run_3d, show_anime_styles, start_char,
 )
 from flow_story import (
     story_button, story_caption, STORY_KB, story_make, STORY_MUSIC_KB, story_photo, STORY_PHOTOS_TEXT,
@@ -82,8 +81,8 @@ def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
         rows = [[btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")]]
     elif name == "create":
         text = "🎨 יצירה וסגנון - מה לעשות?"
-        rows = [[btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
-                [btn("👤 דמות AI", "go:char"), btn("🧸 תמונה ל-3D", "go:3d")]]
+        rows = [[btn("👤 דמות AI", "go:char"), btn("🌸 הפוך לאנימה", "go:anime")],
+                [btn("🧸 תמונה ל-3D", "go:3d")]]
     elif name == "stories":
         text = "📖 סיפורים - איזה סוג?"
         rows = [[btn("📖 סיפור בסרטון", "go:story"), btn("💬 סיפור בהודעות", "go:chat")]]
@@ -138,11 +137,6 @@ HELP_TEXT = (
     "🌸 הפוך לאנימה:\n"
     "1. 🎨 יצירה וסגנון ← 'הפוך לאנימה', ובוחרים סגנון\n"
     "2. שולחים תמונה או סרטון\n\n"
-    "🎨 יצירה עם AI:\n"
-    "1. 🎨 יצירה וסגנון ← 'יצירה עם AI'\n"
-    "2. שולחים תמונה של הפנים\n"
-    "3. כותבים מה רוצים (עברית או אנגלית), למשל: על חוף הים בשקיעה\n"
-    "הבוט יוצר תמונה ושם בה את הפנים (כ-1-2 דקות, הכל בטלפון).\n\n"
     "👤 דמות AI:\n"
     "1. 🎨 יצירה וסגנון ← 'דמות AI'\n"
     "2. כותבים איך הדמות נראית (עברית או אנגלית), למשל: אישה צעירה עם שיער חום, בבית קפה\n"
@@ -159,7 +153,7 @@ HELP_TEXT = (
     "אפשר לעצור עיבוד באמצע עם '⛔ עצור עיבוד'.\n\n"
     "🙂 הבוט זוכר את התמונה המקורית האחרונה - אפשר להשתמש בה שוב בלחיצה.\n\n"
     "⚙️ ההגדרות (חידוד, צבע עור, מצב סרטון, איכות) נשמרות עד שמשנים אותן.\n\n"
-    "פקודות: /swap /swapvideo /ai /char /enhance /color /videomode /cancel\n\n"
+    "פקודות: /swap /swapvideo /char /enhance /color /videomode /cancel\n\n"
     f"{CONSENT}"
 )
 
@@ -343,9 +337,6 @@ async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """כל טקסט (כולל הכפתור הקבוע '🏠 תפריט ראשי') - מציג את דף הבית."""
     text = update.message.text.strip()
-    if text != HOME_TEXT and context.user_data.get("step") == "aiprompt":
-        await on_ai_prompt(update, context, text)
-        return
     if text != HOME_TEXT and context.user_data.get("step") == "charprompt":
         await on_char_prompt(update, context, text)
         return
@@ -373,10 +364,6 @@ async def begin_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: s
     if kind == "photo":
         context.user_data["step"] = "source"
         text = "📸 החלפת פנים בתמונה\n\n1️⃣ שלח עכשיו את התמונה המקורית - ממנה אקח את הפנים."
-    elif kind == "ai":
-        context.user_data["step"] = "aisource"
-        text = ("🎨 יצירה עם AI\n\n1️⃣ שלח עכשיו תמונה של הפנים - אותן אשים בתמונה שתיווצר.\n"
-                "(הכל נוצר כאן בטלפון, בלי לשלוח לשום שירות חיצוני)")
     else:
         context.user_data["step"] = "vsource"
         text = ("🎬 החלפת פנים בסרטון\n\n1️⃣ שלח עכשיו את התמונה המקורית - ממנה אקח את הפנים.\n\n"
@@ -399,9 +386,6 @@ async def _accept_source(update: Update, context: ContextTypes.DEFAULT_TYPE, sou
     if context.user_data.get("step") == "source":
         context.user_data["step"] = "target"
         text = "✅ קיבלתי.\n\n2️⃣ עכשיו שלח את תמונת היעד - אליה אעביר את הפנים."
-    elif context.user_data.get("step") == "aisource":
-        context.user_data["step"] = "aiprompt"
-        text = AI_PROMPT_TEXT
     elif context.user_data.get("step") == "story_face":
         context.user_data["step"] = "story"
         await update.effective_chat.send_message(STORY_PHOTOS_TEXT, reply_markup=STORY_KB)
@@ -422,10 +406,6 @@ async def swap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def swapvideo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await begin_flow(update, context, "video")
-
-
-async def ai_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await begin_flow(update, context, "ai")
 
 
 def _stop_running_video(context) -> bool:
@@ -526,7 +506,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if data == "src:last":
         last = context.chat_data.get("last_source")
-        if not last or context.user_data.get("step") not in ("source", "vsource", "aisource", "story_face", "chat_face"):
+        if not last or context.user_data.get("step") not in ("source", "vsource", "story_face", "chat_face"):
             await query.answer("פג תוקף - התחל מחדש מהתפריט")
             return
         await query.answer("🙂 משתמש בפנים הקודמות")
@@ -561,15 +541,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.effective_chat.send_message(
                 f"🌸 {anime.STYLES[style][0]}\n\nשלח עכשיו תמונה או סרטון (סרטון: עד 20MB, נחתך ל-15 שניות).",
                 reply_markup=CANCEL_KB)
-    elif data == "ai:again":
-        # עוד יצירה עם אותן פנים - ישר לשלב התיאור
-        last = context.chat_data.get("last_source")
-        if not last:
-            await begin_flow(update, context, "ai")
-        else:
-            context.user_data.clear()
-            context.user_data.update(step="aiprompt", source=last)
-            await update.effective_chat.send_message(AI_PROMPT_TEXT, reply_markup=CANCEL_KB)
     elif data == "go:char":
         _drop_video_job(context)
         await start_char(update, context)
@@ -640,11 +611,11 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     step = context.user_data.get("step")
 
-    if step in ("source", "vsource", "aisource", "story_face", "chat_face"):
+    if step in ("source", "vsource", "story_face", "chat_face"):
         await _accept_source(update, context, await _download(update))
         return
 
-    if step in ("aiprompt", "charprompt"):
+    if step == "charprompt":
         await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (בעברית או באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
         return
 
@@ -745,7 +716,6 @@ COMMANDS = [
     BotCommand("start", "דף הבית"),
     BotCommand("swap", "החלפת פנים בתמונה"),
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
-    BotCommand("ai", "יצירת תמונה עם AI"),
     BotCommand("char", "דמות AI - אדם שלא קיים"),
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
     BotCommand("story", "סיפור בסרטון מכמה תמונות"),
@@ -822,7 +792,6 @@ def main() -> None:
     app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("swap", swap_cmd))
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
-    app.add_handler(CommandHandler("ai", ai_cmd))
     app.add_handler(CommandHandler("char", start_char))
     app.add_handler(CommandHandler("anime", show_anime_styles))
     app.add_handler(CommandHandler("story", story_start))

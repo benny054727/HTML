@@ -1,4 +1,4 @@
-"""יצירה וסגנון: יצירה עם AI, תמונה ל-3D, הפיכה לאנימה."""
+"""יצירה וסגנון: דמות AI, תמונה ל-3D, הפיכה לאנימה."""
 
 import asyncio
 import shutil
@@ -11,27 +11,14 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from common import (
-    BACK_HOME_KB, CANCEL_KB, STOP_KB, TG_DOWNLOAD_LIMIT, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _color,
-    _download, _enhance, _flush, _load_swapper, _swap_lock, after_result_kb, btn, log,
+    BACK_HOME_KB, CANCEL_KB, STOP_KB, TG_DOWNLOAD_LIMIT, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _download,
+    _flush, _load_swapper, _swap_lock, btn, log,
 )
 
 _anime = None  # הפיכה לאנימה - נטען רק כשצריך
 
 
-# ---------- יצירה עם AI ----------
-
-AI_PROMPT_TEXT = (
-    "✅ קיבלתי.\n\n2️⃣ עכשיו כתוב מה אתה רוצה בתמונה (בעברית או באנגלית). למשל:\n"
-    "• על חוף הים בשקיעה\n"
-    "• on a beach at sunset\n"
-    "• as an astronaut on the moon\n"
-    "• in a suit at a wedding\n"
-    "• as a superhero, comic book style"
-)
-
-
-AI_AGAIN_KB = InlineKeyboardMarkup([[btn("🔁 תיאור אחר", "ai:again"), btn("🏠 תפריט ראשי", "home")]])
-
+# ---------- תרגום ----------
 
 async def _to_english(msg, scene: str) -> str | None:
     """מודלי היצירה מבינים רק אנגלית: עברית מתורגמת כאן בטלפון. None = לא הצליח (המשתמש כבר קיבל הודעה)."""
@@ -53,78 +40,6 @@ async def _to_english(msg, scene: str) -> str | None:
         return None
     await status.edit_text(f"🔤 תרגמתי: {english}")
     return english
-
-
-async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str) -> None:
-    msg = update.message
-    import aigen  # נטען רק כשצריך
-
-    if len(scene) > 300:
-        await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
-        return
-    scene = await _to_english(msg, scene)
-    if scene is None:
-        return
-    if aigen.blocked(scene):
-        await msg.reply_text("😕 את התיאור הזה אני לא יוצר עם פנים של אדם אמיתי. נסה תיאור אחר:",
-                             reply_markup=CANCEL_KB)
-        return
-
-    source = context.user_data.get("source")
-    context.user_data.clear()
-    enhance = None if _enhance(context) == "off" else _enhance(context)
-    color = _color(context) / 100
-    cancel = threading.Event()
-    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
-    _active_cancels.add(cancel)
-    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))  # אותה קידומת - מתנקה אוטומטית בהפעלה
-    status = await msg.reply_text("⏳ ממתין...", reply_markup=STOP_KB)
-    try:
-        if _swap_lock.locked():
-            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
-        async with _swap_lock:
-            if cancel.is_set():
-                raise _Stopped()
-            swapper = await asyncio.to_thread(_load_swapper)
-            loop = asyncio.get_running_loop()
-
-            def progress(attempt: int, tries: int) -> None:
-                text = ("🎨 יוצר את התמונה... (בערך דקה)" if attempt == 1 else
-                        f"🎨 לא יצאו פנים ברורות, מנסה שוב ({attempt}/{tries})...")
-                asyncio.run_coroutine_threadsafe(status.edit_text(text, reply_markup=STOP_KB), loop)
-
-            image, swapped, secs = await asyncio.to_thread(
-                aigen.create, swapper, source, scene, workdir, enhance, color, cancel, progress)
-        await status.delete()
-        if swapped:
-            caption = f"✅ הנה! ({secs:.0f} שניות)"
-        else:
-            caption = ("😕 בתמונה שנוצרה אין פנים ברורות, אז לא הוחלפו פנים.\n"
-                       "זו התמונה שנוצרה. נסה תיאור שבו האדם קרוב יותר, למשל close-up.")
-        await msg.reply_photo(image, caption=caption, reply_markup=AI_AGAIN_KB)
-    except Exception as e:
-        name = type(e).__name__
-        if name in ("Cancelled", "_Stopped"):
-            await status.edit_text("⛔ נעצר.", reply_markup=AI_AGAIN_KB)
-        elif name == "ModelMissing":
-            await status.edit_text(
-                "❌ מודל היצירה עוד לא הורד. ב-Termux, פקודה אחת בכל פעם:\n"
-                "./stop.sh\npython imagegen.py run\n./run.sh --background",
-                reply_markup=BACK_HOME_KB)
-        elif name == "NoFaceError":
-            await status.edit_text("😕 לא מצאתי פנים בתמונה ששלחת. נסה תמונה אחרת.",
-                                   reply_markup=after_result_kb("ai"))
-        elif isinstance(e, FileNotFoundError):
-            await status.edit_text(f"❌ חסרים קבצי המודלים: {e}\n\nב-Termux הרץ: python download_models.py",
-                                   reply_markup=BACK_HOME_KB)
-        else:
-            log.exception("יצירה עם AI נכשלה")
-            await status.edit_text("❌ משהו השתבש ביצירה (אולי חסר זיכרון). נסה שוב.", reply_markup=AI_AGAIN_KB)
-    finally:
-        _active_cancels.discard(cancel)
-        if context.chat_data.get("video_cancel") is cancel:
-            context.chat_data.pop("video_cancel", None)
-        shutil.rmtree(workdir, ignore_errors=True)
 
 
 # ---------- דמות AI ----------

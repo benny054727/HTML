@@ -74,8 +74,8 @@ async def menus(h: Harness, env: Env) -> None:
     for d in ("src:last", "pick:1", "vpick:1", "vjob:go", "spick:5:1", "cpick:5:1", "story:done", "chat:done",
               "3d:less"):
         await h.press(d, "photo")
-    h.section("commands /swap /swapvideo /ai /anime /story")
-    for c in ("/swap", "/swapvideo", "/ai", "/anime", "/story"):
+    h.section("commands /swap /swapvideo /char /anime /story")
+    for c in ("/swap", "/swapvideo", "/char", "/anime", "/story"):
         await h.say(c)
     h.section("anime style picked");    await h.press("anime:ghibli"); h.state()
     h.section("anime unknown style");   await h.press("anime:nope")
@@ -190,56 +190,39 @@ async def chat_limit(h: Harness, env: Env) -> None:
     h.section("undo");                  await h.press("chat:undo")
 
 
-async def ai_checks(h: Harness, env: Env) -> None:
-    h.section("start");                 await h.press("go:ai")
-    h.section("photo of the face");     await h.photo(env.p[0])
-    h.section("photo instead of text"); await h.photo(env.p[1])
+async def translate_checks(h: Harness, env: Env) -> None:
+    """תרגום תיאור מעברית (בדמות AI). מודל הדמויות "חסר" - בודקים רק את מה שקורה לפני היצירה."""
+    import character
     import translate
-    old_dir = translate.MODEL_DIR
+    old_root, old_dir = character.ROOT, translate.MODEL_DIR
+    character.ROOT = env.work / "no_char_model"
     translate.MODEL_DIR = env.work / "no_translate_model"
     translate.INFO = translate.MODEL_DIR / "info.json"
-    h.section("hebrew, no translation model"); await h.say("על חוף הים")
-    h.section("too long");              await h.say("a" * 301)
-    h.section("blocked");               await h.say("naked on a beach")
-    h.state()
-    h.section("again uses the saved face"); await h.press("ai:again")
-    h.state()
-    h.section("2nd start shows the saved face"); await h.press("go:ai")
-    h.section("use it");                await h.press("src:last", "photo")
-    h.state()
-    if env.tr is None:
-        h.section("(fake translation model needs the onnx library - skipped)")
-        return
-    import aigen
-    translate.MODEL_DIR, translate.INFO = env.tr, env.tr / "info.json"
-    real_create, real_translate = aigen.create, translate.translate
-
-    def no_model(*_a, **_k):
-        raise aigen.ModelMissing()
-
-    import flow_create
-    real_loader = flow_create._load_swapper
-    aigen.create = no_model  # בלי ליצור באמת ובלי מודלי פנים - בודקים רק את התרגום
-    flow_create._load_swapper = lambda: None
     try:
-        h.section("hebrew -> translated (then: generation model missing)"); await h.say("על חוף הים בשקיעה")
-        await h.press("ai:again")
-        h.section("english -> no translation"); await h.say("on a beach")
-        await h.press("ai:again")
-        h.section("hebrew + english mixed"); await h.say("אני על חוף הים, sunset")
-        await h.press("ai:again")
-        translate.translate = lambda text, cancel=None: "naked on a beach"
-        h.section("blocked after translation"); await h.say("משהו אסור")
+        h.section("hebrew, no translation model"); await h.press("go:char"); await h.say("על חוף הים")
         h.state()
+        if env.tr is None:
+            h.section("(fake translation model needs the onnx library - skipped)")
+            return
+        translate.MODEL_DIR, translate.INFO = env.tr, env.tr / "info.json"
+        real_translate = translate.translate
+        try:
+            h.section("hebrew -> translated"); await h.say("על חוף הים בשקיעה")
+            h.section("english -> no translation"); await h.press("go:char"); await h.say("on a beach")
+            h.section("hebrew + english mixed"); await h.press("go:char"); await h.say("אני על חוף הים, sunset")
+            translate.translate = lambda text, cancel=None: "naked on a beach"
+            h.section("blocked after translation"); await h.press("go:char"); await h.say("משהו אסור")
+            h.state()
 
-        def broken(text, cancel=None):
-            raise translate.TranslateError("test")
-        translate.translate = broken
-        h.section("translation failed"); await h.say("על חוף הים")
-        h.state()
+            def broken(text, cancel=None):
+                raise translate.TranslateError("test")
+            translate.translate = broken
+            h.section("translation failed"); await h.say("על חוף הים")
+            h.state()
+        finally:
+            translate.translate = real_translate
     finally:
-        aigen.create, translate.translate = real_create, real_translate
-        flow_create._load_swapper = real_loader
+        character.ROOT = old_root
         translate.MODEL_DIR, translate.INFO = old_dir, old_dir / "info.json"
 
 
@@ -486,22 +469,6 @@ async def chat_face(h: Harness, env: Env) -> None:
     await _left(h, before)
 
 
-async def ai_create(h: Harness, env: Env) -> None:
-    import aigen
-    if env.sd is None:
-        h.section("(fake model needs the onnx library - skipped)")
-        return
-    old = aigen.MODEL_DIR
-    aigen.MODEL_DIR = env.sd
-    try:
-        h.section("fake model makes no face -> image without swap")
-        await h.press("go:ai"); await h.photo(env.photo("source.jpg")); await h.say("on a beach at sunset")
-        h.section("no face in the source photo")
-        await h.press("go:ai"); await h.photo(env.p[0]); await h.say("on a beach")
-    finally:
-        aigen.MODEL_DIR = old
-
-
 async def anime_flow(h: Harness, env: Env) -> None:
     before = temp_dirs()
     h.section("styles");                await h.press("go:anime")
@@ -513,5 +480,5 @@ async def anime_flow(h: Harness, env: Env) -> None:
     await _left(h, before)
 
 
-BASIC = [menus, access, story_plain, chat_plain, chat_limit, ai_checks, style_3d, char_flow, startup]
-LOCAL = [photo_swap, video_swap, story_face, chat_face, ai_create, char_local, anime_flow]
+BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, style_3d, char_flow, startup]
+LOCAL = [photo_swap, video_swap, story_face, chat_face, char_local, anime_flow]
