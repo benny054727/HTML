@@ -1,0 +1,50 @@
+# start
+[111] MSG 👤 דמות AI /  / הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי). /  / ✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל: / • אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה / • גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף / • young woman with curly red hair, freckles, in a park /  / (כ-2-4 דקות, הכל בטלפון) || ❌ ביטול<cancel>
+# photo instead of text
+[111] MSG ✏️ עכשיו צריך לכתוב תיאור (בעברית או באנגלית), לא לשלוח תמונה. || ❌ ביטול<cancel>
+# too long
+[111] MSG ✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים): || ❌ ביטול<cancel>
+# blocked
+[111] MSG 😕 את התיאור הזה אני לא יוצר. נסה תיאור אחר: || ❌ ביטול<cancel>
+#   state: step=charprompt
+# model missing
+[111] MSG ⏳ ממתין... || ⛔ עצור עיבוד<stop>
+  ~edit: ❌ מודל הדמויות עוד לא הורד (~2GB, פעם אחת). ב-Termux, פקודה אחת בכל פעם: / ./stop.sh / python imagegen.py char / ./run.sh --background || 🏠 תפריט ראשי<home>
+#   state: step=None
+# /char
+[111] MSG 👤 דמות AI /  / הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי). /  / ✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל: / • אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה / • גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף / • young woman with curly red hair, freckles, in a park /  / (כ-2-4 דקות, הכל בטלפון) || ❌ ביטול<cancel>
+# again with nothing saved
+[111] MSG 👤 דמות AI /  / הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי). /  / ✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל: / • אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה / • גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף / • young woman with curly red hair, freckles, in a park /  / (כ-2-4 דקות, הכל בטלפון) || ❌ ביטול<cancel>
+# cancel
+  ~edit-text: ❌ בוטל. || 🏠 תפריט ראשי<home>
+# from the create menu
+  ~edit-text: 🎨 יצירה וסגנון - מה לעשות? || 🎨 יצירה עם AI<go:ai> | 🌸 הפוך לאנימה<go:anime> | 👤 דמות AI<go:char> | 🧸 תמונה ל-3D<go:3d> | ⬅️ חזרה<home>
+[111] MSG 👤 דמות AI /  / הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי). /  / ✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל: / • אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה / • גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף / • young woman with curly red hair, freckles, in a park /  / (כ-2-4 דקות, הכל בטלפון) || ❌ ביטול<cancel>
+# description -> result
+[111] MSG ⏳ ממתין... || ⛔ עצור עיבוד<stop>
+  ~edit: 👤 יוצר את הדמות... (בערך 2-4 דקות) || ⛔ עצור עיבוד<stop>
+  ~deleted
+[111] PHOTO 512x768 👤 הנה! (N שניות) / (אדם שלא קיים - נוצר ב-AI) || 🔁 עוד אחת<char:again> | ✏️ תיאור אחר<go:char> | 🏠 תפריט ראשי<home>
+#   state: step=None, last={'scene': 'a young woman in a cafe', 'seed': 1}
+# one more (new seed)
+[111] MSG ⏳ ממתין... || ⛔ עצור עיבוד<stop>
+  ~edit: 👤 יוצר את הדמות... (בערך 2-4 דקות) || ⛔ עצור עיבוד<stop>
+  ~deleted
+[111] PHOTO 512x768 👤 הנה! (N שניות) / (אדם שלא קיים - נוצר ב-AI) || 🔁 עוד אחת<char:again> | ✏️ תיאור אחר<go:char> | 🏠 תפריט ראשי<home>
+#   state: step=None, last={'scene': 'a young woman in a cafe', 'seed': 2}
+# stop while generating
+[111] MSG ⏳ ממתין... || ⛔ עצור עיבוד<stop>
+  ~edit: 👤 יוצר את הדמות... (בערך 2-4 דקות) || ⛔ עצור עיבוד<stop>
+  (popup: ⛔ עוצר...)
+  ~edit: ⛔ נעצר. || 🔁 עוד אחת<char:again> | ✏️ תיאור אחר<go:char> | 🏠 תפריט ראשי<home>
+#   stopped quickly: True
+# hebrew description -> translated
+[111] MSG 👤 דמות AI /  / הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי). /  / ✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל: / • אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה / • גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף / • young woman with curly red hair, freckles, in a park /  / (כ-2-4 דקות, הכל בטלפון) || ❌ ביטול<cancel>
+[111] MSG 🔤 מתרגם לאנגלית...
+  ~edit: 🔤 תרגמתי: on the beach at sunset
+[111] MSG ⏳ ממתין... || ⛔ עצור עיבוד<stop>
+  ~edit: 👤 יוצר את הדמות... (בערך 2-4 דקות) || ⛔ עצור עיבוד<stop>
+  ~deleted
+[111] PHOTO 512x768 👤 הנה! (N שניות) / (אדם שלא קיים - נוצר ב-AI) || 🔁 עוד אחת<char:again> | ✏️ תיאור אחר<go:char> | 🏠 תפריט ראשי<home>
+#   state: step=None, last={'scene': 'on the beach at sunset', 'seed': 1}
+#   temp dirs left: 0

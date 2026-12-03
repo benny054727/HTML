@@ -1,4 +1,4 @@
-"""מוריד את מודלי החלפת הפנים לתיקייה models/ (בערך 2.6GB להורדה).
+"""מוריד את מודלי החלפת הפנים לתיקייה models/ (בערך 2.7GB להורדה).
 
 הרצה:  python download_models.py
 """
@@ -19,6 +19,7 @@ GFPGAN_URL = ASSETS + "gfpgan_1.4.onnx"
 GPEN_URL = ASSETS + "gpen_bfr_512.onnx"
 GPEN1024_URL = ASSETS + "gpen_bfr_1024.onnx"
 RESTORE_URL = ASSETS + "restoreformer_plus_plus.onnx"
+UPSCALE_URL = ASSETS + "real_esrgan_x2.onnx"  # הגדלה פי 2 (לדמות AI)
 ANIME_URLS = {
     "AnimeGANv3_Hayao_36.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3/releases/download/v1.1.0/AnimeGANv3_Hayao_36.onnx",
     "AnimeGANv3_Shinkai_37.onnx": "https://github.com/TachibanaYoshino/AnimeGANv3/releases/download/v1.1.0/AnimeGANv3_Shinkai_37.onnx",
@@ -37,6 +38,7 @@ HASHES = {
     "gpen_bfr_1024.onnx": "bcd31aa52110a2005efc96abbab4546d57e42482648f08715b552423d96b381b",
     "restoreformer_plus_plus.onnx": "164818b70d1745da4108a45c9263b05452236d14ac0ffab2202af0ac4a438195",
     "bisenet_resnet_18.onnx": "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9",
+    "real_esrgan_x2.onnx": "5be2d62ab3b0357986efb20a19638334c0e7a2a055ccbc52c77063da0482b3bb",
     "AnimeGANv3_Hayao_36.onnx": "95ba7b219073fd5b12f569bc38056ffd3019cf4caf15b1feb9f73d1286c9f69d",
     "AnimeGANv3_Shinkai_37.onnx": "8dc4d789c44db472447806583c56809e155280225b991bd79f9e2cb20793dcb9",
     "AnimeGANv3_large_Ghibli_c1_e299.onnx": "ad950eabe2a556424b1cacf0f4b7847777ea44033482e673771da878054c1e37",
@@ -125,6 +127,12 @@ def main() -> None:
         download(PARSER_URL, MODELS_DIR / "bisenet_resnet_18.onnx")
     else:
         print("✅ מודל זיהוי המשקפיים כבר קיים")
+
+    if not ok("real_esrgan_x2.onnx"):
+        print("⬇️  מוריד את מודל ההגדלה Real-ESRGAN (~70MB)...")
+        download(UPSCALE_URL, MODELS_DIR / "real_esrgan_x2.onnx")
+    else:
+        print("✅ מודל ההגדלה כבר קיים")
 
     for name, url in ANIME_URLS.items():
         if not ok(name):

@@ -38,7 +38,10 @@ from common import (
 from flow_chat import (
     chat_add, chat_button, _chat_intro, chat_kb, chat_make, CHAT_MUSIC_KB, chat_set_names, chat_start,
 )
-from flow_create import AI_PROMPT_TEXT, anime_photo, anime_video, on_ai_prompt, run_3d, show_anime_styles
+from flow_create import (
+    AI_PROMPT_TEXT, again_char, anime_photo, anime_video, on_ai_prompt, on_char_prompt, run_3d, show_anime_styles,
+    start_char,
+)
 from flow_story import (
     story_button, story_caption, STORY_KB, story_make, STORY_MUSIC_KB, story_photo, STORY_PHOTOS_TEXT,
     story_pick_button, story_start,
@@ -80,7 +83,7 @@ def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
     elif name == "create":
         text = "🎨 יצירה וסגנון - מה לעשות?"
         rows = [[btn("🎨 יצירה עם AI", "go:ai"), btn("🌸 הפוך לאנימה", "go:anime")],
-                [btn("🧸 תמונה ל-3D", "go:3d")]]
+                [btn("👤 דמות AI", "go:char"), btn("🧸 תמונה ל-3D", "go:3d")]]
     elif name == "stories":
         text = "📖 סיפורים - איזה סוג?"
         rows = [[btn("📖 סיפור בסרטון", "go:story"), btn("💬 סיפור בהודעות", "go:chat")]]
@@ -140,6 +143,10 @@ HELP_TEXT = (
     "2. שולחים תמונה של הפנים\n"
     "3. כותבים מה רוצים (עברית או אנגלית), למשל: על חוף הים בשקיעה\n"
     "הבוט יוצר תמונה ושם בה את הפנים (כ-1-2 דקות, הכל בטלפון).\n\n"
+    "👤 דמות AI:\n"
+    "1. 🎨 יצירה וסגנון ← 'דמות AI'\n"
+    "2. כותבים איך הדמות נראית (עברית או אנגלית), למשל: אישה צעירה עם שיער חום, בבית קפה\n"
+    "הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (כ-2-4 דקות). '🔁 עוד אחת' = דמות אחרת לאותו תיאור.\n\n"
     "📸 החלפה בתמונה:\n"
     "1. 🔄 החלפת פנים ← 'החלפה בתמונה'\n"
     "2. שולחים תמונה מקורית - ממנה נלקחות הפנים\n"
@@ -152,7 +159,7 @@ HELP_TEXT = (
     "אפשר לעצור עיבוד באמצע עם '⛔ עצור עיבוד'.\n\n"
     "🙂 הבוט זוכר את התמונה המקורית האחרונה - אפשר להשתמש בה שוב בלחיצה.\n\n"
     "⚙️ ההגדרות (חידוד, צבע עור, מצב סרטון, איכות) נשמרות עד שמשנים אותן.\n\n"
-    "פקודות: /swap /swapvideo /enhance /color /videomode /cancel\n\n"
+    "פקודות: /swap /swapvideo /ai /char /enhance /color /videomode /cancel\n\n"
     f"{CONSENT}"
 )
 
@@ -338,6 +345,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = update.message.text.strip()
     if text != HOME_TEXT and context.user_data.get("step") == "aiprompt":
         await on_ai_prompt(update, context, text)
+        return
+    if text != HOME_TEXT and context.user_data.get("step") == "charprompt":
+        await on_char_prompt(update, context, text)
         return
     if text != HOME_TEXT and context.user_data.get("step") == "story":
         await story_caption(update, context, text)
@@ -560,6 +570,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.user_data.clear()
             context.user_data.update(step="aiprompt", source=last)
             await update.effective_chat.send_message(AI_PROMPT_TEXT, reply_markup=CANCEL_KB)
+    elif data == "go:char":
+        _drop_video_job(context)
+        await start_char(update, context)
+    elif data == "char:again":
+        context.user_data.clear()
+        await again_char(update, context)
     elif data == "go:3d":
         context.user_data.clear()
         _drop_video_job(context)
@@ -628,7 +644,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _accept_source(update, context, await _download(update))
         return
 
-    if step == "aiprompt":
+    if step in ("aiprompt", "charprompt"):
         await msg.reply_text("✏️ עכשיו צריך לכתוב תיאור (בעברית או באנגלית), לא לשלוח תמונה.", reply_markup=CANCEL_KB)
         return
 
@@ -730,6 +746,7 @@ COMMANDS = [
     BotCommand("swap", "החלפת פנים בתמונה"),
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
     BotCommand("ai", "יצירת תמונה עם AI"),
+    BotCommand("char", "דמות AI - אדם שלא קיים"),
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
     BotCommand("story", "סיפור בסרטון מכמה תמונות"),
     BotCommand("enhance", "בחירת חידוד פנים"),
@@ -806,6 +823,7 @@ def main() -> None:
     app.add_handler(CommandHandler("swap", swap_cmd))
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
     app.add_handler(CommandHandler("ai", ai_cmd))
+    app.add_handler(CommandHandler("char", start_char))
     app.add_handler(CommandHandler("anime", show_anime_styles))
     app.add_handler(CommandHandler("story", story_start))
     app.add_handler(CommandHandler("cancel", cancel_cmd))

@@ -18,7 +18,7 @@ pip install -r requirements.txt
 python download_models.py
 ```
 
-`download_models.py` מוריד כ-2.6GB של מודלים לתיקייה `models/` ובודק שהם תקינים.
+`download_models.py` מוריד כ-2.7GB של מודלים לתיקייה `models/` ובודק שהם תקינים.
 
 ## שלב 4 – הגדרת הטוקן
 ```bash
@@ -61,6 +61,7 @@ tail -f bot.log         # לראות מה קורה (Ctrl+C רק סוגר את ה
 | `/time` | השעה עכשיו |
 | `/id` | ה-ID שלך |
 | `/ai` | יצירת תמונה עם AI עם הפנים שלך |
+| `/char` | דמות AI: תמונה ריאליסטית של אדם שלא קיים, לפי תיאור |
 | `/anime` | הפיכת תמונה/סרטון לאנימה |
 | `/story` | סיפור בסרטון מכמה תמונות |
 | `/swap` | החלפת פנים: תמונה מקורית ואז תמונת יעד |
@@ -104,6 +105,18 @@ python translate.py get
 ```
 בדיקה בלי להוריד כלום: `python translate.py check`. תרגום ידני: `python translate.py "על חוף הים בשקיעה"`.
 
+## דמות AI
+יוצר תמונה ריאליסטית (דיוקן) של אדם שלא קיים, לפי תיאור בעברית או באנגלית. בלי פנים של אף אחד אמיתי.
+1. LCM-Dreamshaper יוצר תמונה לאורך, 512x768 (4 צעדים)
+2. Real-ESRGAN מגדיל פי 2, ל-1024x1536 (מורד עם `download_models.py`)
+3. GPEN מחדד את הפנים (אם מודלי הפנים הורדו)
+
+כ-2-4 דקות לתמונה. '🔁 עוד אחת' = דמות אחרת לאותו תיאור. מורידים את המודל (~2GB) פעם אחת, ובודקים בטרמינל:
+```bash
+python imagegen.py char "a young woman with long brown hair, smiling, in a cafe"
+```
+התוצאה נשמרת ב-`character.jpg`.
+
 ## החלפת פנים בסרטון
 1. שולחים `/swapvideo`
 2. שולחים **תמונה מקורית**
@@ -130,6 +143,7 @@ python translate.py get
 | `flow_chat.py` | סיפור בהודעות |
 | `faceswap.py`, `video.py` | המנוע של החלפת הפנים (תמונה / סרטון) |
 | `imagegen.py`, `aigen.py`, `style3d.py` | יצירת תמונות (SD-Turbo), יצירה עם AI, 3D |
+| `character.py` | דמות AI (LCM-Dreamshaper + הגדלה + חידוד פנים) |
 | `translate.py` | תרגום מעברית לאנגלית בטלפון |
 | `anime.py`, `story.py`, `chatstory.py` | אנימה, סרטון סיפור, סרטון שיחה |
 | `access.py` | מי מורשה להשתמש בבוט |

@@ -8,6 +8,10 @@ Turn a photo into a 3D cartoon, same picture and size (~100MB extra download the
     python imagegen.py 3d ~/storage/dcim/Camera/selfie.jpg
     python imagegen.py 3d ~/storage/dcim/Camera/selfie.jpg --strengths 0.4,0.5
 
+Download the AI character model (~2GB, realistic portraits) and make one test portrait:
+    python imagegen.py char
+    python imagegen.py char "an old fisherman with a grey beard, yellow raincoat"
+
 Models go to gen_models/ (delete it to free space). Output is in English because Termux shows Hebrew reversed.
 """
 
@@ -29,6 +33,7 @@ API = "https://huggingface.co/api/models"
 HF = "https://huggingface.co"
 MODELS = HERE / "gen_models"
 DEFAULT_REPO = "jdp8/sd-turbo-onnx"
+CHAR_REPO = "TheyCallMeHex/LCM-Dreamshaper-V7-ONNX"  # realistic portraits (AI character), 4 steps
 DEFAULT_PROMPT = "a photo of a man standing on a beach at sunset, palm trees, high quality"
 
 
@@ -219,7 +224,8 @@ def alphas_cumprod(cfg: dict):
     return np.cumprod(1.0 - betas)
 
 
-def generate(root: Path, prompt: str, steps: int | None, seed: int, out: Path) -> None:
+def generate(root: Path, prompt: str, steps: int | None, seed: int, out: Path, width: int = 512,
+             height: int = 512) -> None:
     import numpy as np
 
     sched = read_json(root / "scheduler/scheduler_config.json")
@@ -254,8 +260,11 @@ def generate(root: Path, prompt: str, steps: int | None, seed: int, out: Path) -
     print("  unet inputs:", ", ".join(f"{i.name}:{i.type[7:-1]}{i.shape}" for i in ins.values()))
     f_dtype = np_dtype(ins["sample"].type)
     t_dtype = np_dtype(ins["timestep"].type)
+    shape = ins["sample"].shape
+    if isinstance(shape[2], int) and isinstance(shape[3], int):  # a model with a fixed size: use its size
+        height, width = shape[2] * 8, shape[3] * 8
     rng = np.random.default_rng(seed)
-    latents = rng.standard_normal((1, 4, 64, 64))
+    latents = rng.standard_normal((1, 4, height // 8, width // 8))
     feed_extra = {}
     if "timestep_cond" in ins:  # LCM guidance embedding (guidance 8 -> w = 7)
         dim = ins["timestep_cond"].shape[-1] if isinstance(ins["timestep_cond"].shape[-1], int) else 256
@@ -554,6 +563,22 @@ def style3d_cmd(args: list[str]) -> None:
     print("Saved: " + " ".join(f"gen_3d_{int(s * 100)}.jpg" for s in strengths))
 
 
+def char_cmd(args: list[str]) -> None:
+    """Downloads the AI character model (~2GB, once) and makes one test portrait."""
+    import character
+    root = fetch_model(CHAR_REPO)
+    scene = " ".join(args) or "a young woman with brown hair in a bun, white shirt, warm light"
+    import translate
+    if translate.has_hebrew(scene) and translate.model_ready():
+        scene = translate.translate(scene)
+        print("Translated:", scene)
+    out = HERE / "character.jpg"
+    jpg, secs = character.make(character.load_swapper_if_possible(), scene, out.parent, seed=42, root=root)
+    out.write_bytes(jpg)
+    print(f"\nThe model is ready ({secs:.0f}s). Test image: character.jpg")
+    print("  to see it: cp character.jpg ~/storage/downloads/")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "run":
         run(sys.argv[2:])
@@ -564,6 +589,11 @@ if __name__ == "__main__":
         if not (root3d / "vae_encoder").is_dir():  # first time: download the part that reads photos (~100MB)
             fetch_model(DEFAULT_REPO, ("text_encoder", "unet", "vae_decoder", "vae_encoder"))
         stylize_full(root3d, Path(sys.argv[3]), Path(sys.argv[4]), float(sys.argv[5]))
+    elif len(sys.argv) > 1 and sys.argv[1] == "char":
+        char_cmd(sys.argv[2:])
+    elif len(sys.argv) > 7 and sys.argv[1] == "_gen2":  # used by the bot (character.py): root seed out w h prompt...
+        generate(Path(sys.argv[2]), " ".join(sys.argv[7:]), None, int(sys.argv[3]), Path(sys.argv[4]),
+                 int(sys.argv[5]), int(sys.argv[6]))
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))
     else:

@@ -33,30 +33,38 @@ AI_PROMPT_TEXT = (
 AI_AGAIN_KB = InlineKeyboardMarkup([[btn("🔁 תיאור אחר", "ai:again"), btn("🏠 תפריט ראשי", "home")]])
 
 
+async def _to_english(msg, scene: str) -> str | None:
+    """מודלי היצירה מבינים רק אנגלית: עברית מתורגמת כאן בטלפון. None = לא הצליח (המשתמש כבר קיבל הודעה)."""
+    import translate
+    if not translate.has_hebrew(scene):
+        return scene
+    if not translate.model_ready():
+        await msg.reply_text(
+            "✏️ מודל התרגום עוד לא הורד, אז בינתיים צריך לכתוב באנגלית. נסה שוב:\n\n"
+            "(להורדה ב-Termux, פקודה אחת בכל פעם:\n./stop.sh\npython translate.py get\n./run.sh --background)",
+            reply_markup=CANCEL_KB)
+        return None
+    status = await msg.reply_text("🔤 מתרגם לאנגלית...")
+    try:
+        english = await asyncio.to_thread(translate.translate, scene)
+    except Exception:
+        log.exception("תרגום נכשל")
+        await status.edit_text("😕 התרגום נכשל. נסה שוב, או כתוב את התיאור באנגלית:", reply_markup=CANCEL_KB)
+        return None
+    await status.edit_text(f"🔤 תרגמתי: {english}")
+    return english
+
+
 async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str) -> None:
     msg = update.message
     import aigen  # נטען רק כשצריך
-    import translate
 
     if len(scene) > 300:
         await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
         return
-    if translate.has_hebrew(scene):  # מודל היצירה מבין רק אנגלית - מתרגמים כאן בטלפון
-        if not translate.model_ready():
-            await msg.reply_text(
-                "✏️ מודל התרגום עוד לא הורד, אז בינתיים צריך לכתוב באנגלית. נסה שוב:\n\n"
-                "(להורדה ב-Termux, פקודה אחת בכל פעם:\n./stop.sh\npython translate.py get\n./run.sh --background)",
-                reply_markup=CANCEL_KB)
-            return
-        status = await msg.reply_text("🔤 מתרגם לאנגלית...")
-        try:
-            english = await asyncio.to_thread(translate.translate, scene)
-        except Exception:
-            log.exception("תרגום נכשל")
-            await status.edit_text("😕 התרגום נכשל. נסה שוב, או כתוב את התיאור באנגלית:", reply_markup=CANCEL_KB)
-            return
-        await status.edit_text(f"🔤 תרגמתי: {english}")
-        scene = english
+    scene = await _to_english(msg, scene)
+    if scene is None:
+        return
     if aigen.blocked(scene):
         await msg.reply_text("😕 את התיאור הזה אני לא יוצר עם פנים של אדם אמיתי. נסה תיאור אחר:",
                              reply_markup=CANCEL_KB)
@@ -112,6 +120,101 @@ async def on_ai_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene
         else:
             log.exception("יצירה עם AI נכשלה")
             await status.edit_text("❌ משהו השתבש ביצירה (אולי חסר זיכרון). נסה שוב.", reply_markup=AI_AGAIN_KB)
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+# ---------- דמות AI ----------
+
+CHAR_PROMPT_TEXT = (
+    "👤 דמות AI\n\n"
+    "הבוט יוצר תמונה ריאליסטית של אדם שלא קיים (בלי פנים של אף אחד אמיתי).\n\n"
+    "✏️ כתוב איך הדמות נראית (בעברית או באנגלית). למשל:\n"
+    "• אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה\n"
+    "• גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף\n"
+    "• young woman with curly red hair, freckles, in a park\n\n"
+    "(כ-2-4 דקות, הכל בטלפון)"
+)
+
+CHAR_AGAIN_KB = InlineKeyboardMarkup([[btn("🔁 עוד אחת", "char:again"), btn("✏️ תיאור אחר", "go:char")],
+                                      [btn("🏠 תפריט ראשי", "home")]])
+
+
+async def start_char(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data.clear()
+    context.user_data["step"] = "charprompt"
+    await update.effective_chat.send_message(CHAR_PROMPT_TEXT, reply_markup=CANCEL_KB)
+
+
+async def on_char_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str) -> None:
+    import aigen
+
+    msg = update.message
+    if len(scene) > 300:
+        await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
+        return
+    scene = await _to_english(msg, scene)
+    if scene is None:
+        return
+    if aigen.blocked(scene):
+        await msg.reply_text("😕 את התיאור הזה אני לא יוצר. נסה תיאור אחר:", reply_markup=CANCEL_KB)
+        return
+    context.user_data.clear()
+    await run_char(update, context, scene, 1)
+
+
+async def again_char(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🔁 עוד אחת: אותו תיאור, דמות אחרת (מספר אקראי אחר)."""
+    last = context.chat_data.get("last_char")
+    if not last:
+        await start_char(update, context)
+        return
+    await run_char(update, context, last["scene"], last["seed"] + 1)
+
+
+async def run_char(update: Update, context: ContextTypes.DEFAULT_TYPE, scene: str, seed: int) -> None:
+    import aigen
+    import character
+
+    chat = update.effective_chat
+    context.chat_data["last_char"] = {"scene": scene, "seed": seed}
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel  # כפתור 'עצור' עובד גם כאן
+    _active_cancels.add(cancel)
+    workdir = Path(tempfile.mkdtemp(prefix="swapvideo_"))  # אותה קידומת - מתנקה אוטומטית בהפעלה
+    status = await chat.send_message("⏳ ממתין...", reply_markup=STOP_KB)
+    try:
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            if not character.model_ready():
+                raise aigen.ModelMissing()
+            await status.edit_text("👤 יוצר את הדמות... (בערך 2-4 דקות)", reply_markup=STOP_KB)
+            try:
+                swapper = await asyncio.to_thread(_load_swapper)  # לחידוד הפנים
+            except FileNotFoundError:
+                swapper = None  # בלי מודלי פנים - בלי חידוד
+            image, secs = await asyncio.to_thread(character.make, swapper, scene, workdir, seed, cancel)
+        await status.delete()
+        await chat.send_photo(image, caption=f"👤 הנה! ({secs:.0f} שניות)\n(אדם שלא קיים - נוצר ב-AI)",
+                              reply_markup=CHAR_AGAIN_KB)
+    except Exception as e:
+        name = type(e).__name__
+        if name in ("Cancelled", "_Stopped"):
+            await status.edit_text("⛔ נעצר.", reply_markup=CHAR_AGAIN_KB)
+        elif isinstance(e, aigen.ModelMissing):
+            await status.edit_text(
+                "❌ מודל הדמויות עוד לא הורד (~2GB, פעם אחת). ב-Termux, פקודה אחת בכל פעם:\n"
+                "./stop.sh\npython imagegen.py char\n./run.sh --background",
+                reply_markup=BACK_HOME_KB)
+        else:
+            log.exception("דמות AI נכשלה")
+            await status.edit_text("❌ משהו השתבש ביצירה (אולי חסר זיכרון). נסה שוב.", reply_markup=CHAR_AGAIN_KB)
     finally:
         _active_cancels.discard(cancel)
         if context.chat_data.get("video_cancel") is cancel:

@@ -27,7 +27,7 @@ COMMANDS = {
     "claim": "claim_cmd", "users": "users_cmd", "start": "start", "help": "help_cmd", "id": "id_cmd",
     "swap": "swap_cmd", "swapvideo": "swapvideo_cmd", "ai": "ai_cmd", "anime": "show_anime_styles",
     "story": "story_start", "cancel": "cancel_cmd", "enhance": "enhance_cmd", "color": "color_cmd",
-    "videomode": "videomode_cmd", "glasses": "glasses_cmd",
+    "videomode": "videomode_cmd", "glasses": "glasses_cmd", "char": "start_char",
 }
 
 _PROGRESS = re.compile(r"\.\.\. ?\d+%")             # עדכוני התקדמות - תלויים בזמן, לא נרשמים

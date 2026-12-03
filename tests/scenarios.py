@@ -287,6 +287,77 @@ async def style_3d(h: Harness, env: Env) -> None:
         aigen.MODEL_DIR = old
 
 
+async def char_flow(h: Harness, env: Env) -> None:
+    import character
+    import flow_create
+    before = temp_dirs()
+    old_root, old_up, old_loader = character.ROOT, character.UPSCALER, flow_create._load_swapper
+
+    def no_face_models():
+        raise FileNotFoundError("inswapper")
+    flow_create._load_swapper = no_face_models  # בלי מודלי פנים: בלי חידוד, וזה עדיין עובד
+    character.UPSCALER = "no_upscaler.onnx"     # כאן: בלי הגדלה (נבדק עם המודל האמיתי ב-char_local)
+    try:
+        character.ROOT = env.work / "no_char_model"
+        h.section("start");                 await h.press("go:char")
+        h.section("photo instead of text"); await h.photo(env.p[0])
+        h.section("too long");              await h.say("a" * 301)
+        h.section("blocked");               await h.say("naked woman")
+        h.state()
+        h.section("model missing");         await h.say("a young woman in a cafe")
+        h.state()
+        h.section("/char");                 await h.say("/char")
+        h.section("again with nothing saved"); h.ctx().chat_data.pop("last_char", None); await h.press("char:again")
+        h.section("cancel");                await h.press("cancel")
+        if env.sd is None:
+            h.section("(fake model needs the onnx library - skipped)")
+            return
+        character.ROOT = env.sd
+        h.section("from the create menu");  await h.press("grp:create"); await h.press("go:char")
+        h.section("description -> result"); await h.say("a young woman in a cafe")
+        h.state(last=h.ctx().chat_data["last_char"])
+        h.section("one more (new seed)");   await h.press("char:again", "photo")
+        h.state(last=h.ctx().chat_data["last_char"])
+        h.section("stop while generating")
+        orig = character.subprocess.Popen
+        character.subprocess.Popen = lambda cmd, **k: orig([cmd[0], "-c", "import time; time.sleep(30)"], **k)
+        try:
+            task = asyncio.create_task(h.press("char:again", "photo"))
+            await asyncio.sleep(1.5)
+            t = time.monotonic()
+            await h.press("stop")
+            await task
+            h.t.note(f"  stopped quickly: {time.monotonic() - t < 5}")
+        finally:
+            character.subprocess.Popen = orig
+        if env.tr is not None:
+            import translate
+            old_dir = translate.MODEL_DIR
+            translate.MODEL_DIR, translate.INFO = env.tr, env.tr / "info.json"
+            try:
+                h.section("hebrew description -> translated"); await h.press("go:char"); await h.say("אישה בבית קפה")
+                h.state(last=h.ctx().chat_data["last_char"])
+            finally:
+                translate.MODEL_DIR, translate.INFO = old_dir, old_dir / "info.json"
+        await _left(h, before)
+    finally:
+        character.ROOT, character.UPSCALER, flow_create._load_swapper = old_root, old_up, old_loader
+
+
+async def char_local(h: Harness, env: Env) -> None:
+    """עם המודלים האמיתיים: הגדלה פי 2 (Real-ESRGAN) + חידוד פנים (GPEN)."""
+    import character
+    if env.sd is None:
+        h.section("(fake model needs the onnx library - skipped)")
+        return
+    old = character.ROOT
+    character.ROOT = env.sd
+    try:
+        h.section("description -> upscaled result"); await h.press("go:char"); await h.say("a young woman in a cafe")
+    finally:
+        character.ROOT = old
+
+
 async def startup(h: Harness, env: Env) -> None:
     import tempfile
     stale = Path(tempfile.mkdtemp(prefix="swapvideo_"))
@@ -442,5 +513,5 @@ async def anime_flow(h: Harness, env: Env) -> None:
     await _left(h, before)
 
 
-BASIC = [menus, access, story_plain, chat_plain, chat_limit, ai_checks, style_3d, startup]
-LOCAL = [photo_swap, video_swap, story_face, chat_face, ai_create, anime_flow]
+BASIC = [menus, access, story_plain, chat_plain, chat_limit, ai_checks, style_3d, char_flow, startup]
+LOCAL = [photo_swap, video_swap, story_face, chat_face, ai_create, char_local, anime_flow]
