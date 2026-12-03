@@ -33,7 +33,7 @@ API = "https://huggingface.co/api/models"
 HF = "https://huggingface.co"
 MODELS = HERE / "gen_models"
 DEFAULT_REPO = "jdp8/sd-turbo-onnx"
-CHAR_REPO = "TensorStack/Realistic-LCM-onnx"  # photo-realistic portraits (AI character), 4 steps
+CHAR_REPO = "Heliosoph/realistic-vision-hyper-onnx"  # Realistic Vision + Hyper-SD: photo-realistic, 4 steps
 CHAR_OLD_REPO = "TheyCallMeHex/LCM-Dreamshaper-V7-ONNX"  # first character model (more painterly)
 DEFAULT_PROMPT = "a photo of a man standing on a beach at sunset, palm trees, high quality"
 
@@ -593,7 +593,7 @@ if __name__ == "__main__":
     elif len(sys.argv) > 1 and sys.argv[1] == "char":
         char_cmd(sys.argv[2:])
     elif len(sys.argv) > 7 and sys.argv[1] == "_gen2":  # used by the bot (character.py): root seed out w h prompt...
-        generate(Path(sys.argv[2]), " ".join(sys.argv[7:]), None, int(sys.argv[3]), Path(sys.argv[4]),
+        generate(Path(sys.argv[2]), " ".join(sys.argv[7:]), 4, int(sys.argv[3]), Path(sys.argv[4]),
                  int(sys.argv[5]), int(sys.argv[6]))
     elif len(sys.argv) > 5 and sys.argv[1] == "_gen":  # used by the bot (aigen.py): root seed out prompt...
         generate(Path(sys.argv[2]), " ".join(sys.argv[5:]), None, int(sys.argv[3]), Path(sys.argv[4]))

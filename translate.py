@@ -26,8 +26,9 @@ import imagegen
 MODEL_DIR = imagegen.MODELS / "translate_he_en"
 INFO = MODEL_DIR / "info.json"
 # Repos tried in this order. The first one that has ONNX files is used.
-CANDIDATES = ["Xenova/opus-mt-he-en", "onnx-community/opus-mt-he-en",
-              "Xenova/opus-mt-tc-big-he-en", "onnx-community/opus-mt-tc-big-he-en"]
+CANDIDATES = ["sivelsguy/opus-mt-tc-big-he-en-onnx",   # the "big" model, quantized (~350MB) - best translation
+              "R4kSo1997/opus-mt-he-en-onnx-int8",     # the base model, quantized (~350MB)
+              "Linguonnx/opus-mt-tc-big-he-en-onnx"]   # has an int8/ folder
 TOKENIZER_REPOS = ["Helsinki-NLP/opus-mt-he-en", "Helsinki-NLP/opus-mt-tc-big-he-en"]
 SEARCHES = ["opus-mt-he-en", "opus-mt-tc-big-he-en"]
 # smaller / faster first
@@ -254,7 +255,7 @@ def _pick(paths: list[str], kind: str) -> str | None:
     for v in VARIANTS:
         for name in ((f"{kind}_model{v}.onnx",) if kind == "encoder" else
                      (f"decoder_model{v}.onnx", f"decoder_model_merged{v}.onnx")):
-            for p in paths:
+            for p in sorted(paths, key=lambda q: "int8/" not in q):  # an int8/ folder = the small files
                 if p == name or p.endswith("/" + name):
                     return p
     return None
@@ -266,7 +267,8 @@ def find() -> list[tuple[str, str, str, int, list[str]]]:
     for q in SEARCHES:
         try:
             import urllib.parse
-            for m in imagegen.get_json(f"{imagegen.API}?" + urllib.parse.urlencode({"search": q, "limit": 20})):
+            query = {"search": q, "filter": "onnx", "limit": 50}
+            for m in imagegen.get_json(f"{imagegen.API}?" + urllib.parse.urlencode(query)):
                 if m["id"] not in repos:
                     repos.append(m["id"])
         except Exception as e:
