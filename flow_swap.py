@@ -114,6 +114,7 @@ def _glasses_line(job: dict) -> str:
 async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """קיבלנו סרטון להחלפה: מורידים, ושולחים תצוגה מקדימה של פריים אחד לפני העיבוד המלא."""
     msg = update.message
+    import video  # noqa: E402 - נטען רק כשצריך
     media = msg.video or msg.video_note or msg.animation or msg.document
     if media.file_size and media.file_size > TG_DOWNLOAD_LIMIT:
         await msg.reply_text(
@@ -130,6 +131,7 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "enhance": None if _enhance(context) == "off" else _enhance(context),
         "color": _color_arg(context),
         "glasses": _glasses(context),
+        "seconds": context.user_data.get("seconds", video.MAX_SECONDS),
         "workdir": Path(tempfile.mkdtemp(prefix="swapvideo_")),
     }
     job["in_path"] = job["workdir"] / "in.mp4"
@@ -149,9 +151,8 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 raise _Stopped()
             await status.edit_text("🔍 מחפש פנים בסרטון...", reply_markup=STOP_KB)
             swapper = await asyncio.to_thread(_load_swapper)
-            import video  # noqa: E402 - נטען רק כשצריך
-
-            sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"])
+            sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"],
+                                         job["seconds"])
             job["scan"], job["remove_glasses"] = sc, sc["remove_glasses"]
             if len(sc["faces"]) > 1:  # כמה אנשים - קודם בוחרים את מי להחליף
                 numbered = await asyncio.to_thread(video.numbered, sc)
@@ -289,7 +290,7 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
             try:
                 info = await asyncio.to_thread(video.swap_video, swapper, src, job["in_path"], out_path,
                                                job["mode"], job["enhance"], job["color"], progress, cancel,
-                                               job["remove_glasses"], job.get("chosen"))
+                                               job["remove_glasses"], job.get("chosen"), job["seconds"])
             except Exception:
                 await _flush(pending)
                 raise
@@ -309,7 +310,7 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
         await chat.send_action("upload_video")
         caption = f"✅ הנה! ({info['frames']} פריימים, {took:.1f} דק')"
         if info["trimmed"]:
-            caption += f"\n✂️ הסרטון נחתך ל-{video.MAX_SECONDS} השניות הראשונות."
+            caption += f"\n✂️ הסרטון נחתך ל-{job['seconds']} השניות הראשונות."
         if info["swapped"] < info["frames"]:
             caption += f"\nℹ️ ב-{info['frames'] - info['swapped']} פריימים לא זוהו פנים, והם נשארו כמו שהם."
         with out_path.open("rb") as f:

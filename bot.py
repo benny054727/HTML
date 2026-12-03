@@ -152,8 +152,9 @@ HELP_TEXT = (
     "🎬 החלפה בסרטון:\n"
     "1. 🔄 החלפת פנים ← 'החלפה בסרטון'\n"
     "2. שולחים תמונה מקורית\n"
-    "3. שולחים סרטון (עד 20MB, נחתך ל-15 שניות)\n"
-    "4. מקבלים תצוגה מקדימה של פריים אחד - ולוחצים 'המשך' או 'בטל'\n"
+    "3. בוחרים כמה מהסרטון להחליף: 15 / 30 / 60 שניות\n"
+    "4. שולחים סרטון (עד 20MB)\n"
+    "5. מקבלים תצוגה מקדימה של פריים אחד - ולוחצים 'המשך' או 'בטל'\n"
     "אפשר לעצור עיבוד באמצע עם '⛔ עצור עיבוד'.\n\n"
     "🙂 הבוט זוכר את התמונה המקורית האחרונה - אפשר להשתמש בה שוב בלחיצה.\n\n"
     "⚙️ ההגדרות (חידוד, צבע עור, מצב סרטון, איכות) נשמרות עד שמשנים אותן.\n\n"
@@ -353,6 +354,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text != HOME_TEXT and context.user_data.get("step") == "chat":
         await chat_add(update, context, text=text)
         return
+    if text != HOME_TEXT and context.user_data.get("step") == "vlen":
+        await update.message.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
+        return
     if text != HOME_TEXT and context.user_data.get("step"):
         await update.message.reply_text("📎 מחכה לקובץ. לביטול:", reply_markup=CANCEL_KB)
         return
@@ -399,9 +403,25 @@ async def _accept_source(update: Update, context: ContextTypes.DEFAULT_TYPE, sou
         await update.effective_chat.send_message(_chat_intro(context), reply_markup=chat_kb(context))
         return
     else:
-        context.user_data["step"] = "video"
-        text = "✅ קיבלתי.\n\n2️⃣ עכשיו שלח את הסרטון - אליו אעביר את הפנים (עד 20MB)."
+        context.user_data["step"] = "vlen"
+        await update.effective_chat.send_message(VIDEO_LENGTH_TEXT, reply_markup=VIDEO_LENGTH_KB)
+        return
     await update.effective_chat.send_message(text, reply_markup=CANCEL_KB)
+
+
+VIDEO_LENGTH_TEXT = "✅ קיבלתי.\n\n⏱️ כמה מהסרטון להחליף? (סרטון ארוך יותר ייחתך. ארוך יותר = לוקח יותר זמן)"
+VIDEO_LENGTH_KB = InlineKeyboardMarkup(
+    [[btn(f"{n} שניות", f"vlen:{n}") for n in (15, 30, 60)], [btn("❌ ביטול", "cancel")]])
+
+
+async def video_length_button(update: Update, context: ContextTypes.DEFAULT_TYPE, value: str) -> None:
+    import video
+    if context.user_data.get("step") != "vlen" or not value.isdigit() or int(value) not in video.LENGTH_CHOICES:
+        await update.callback_query.answer("הבחירה הזו כבר לא בתוקף")
+        return
+    context.user_data.update(step="video", seconds=int(value))
+    await update.effective_chat.send_message(
+        f"⏱️ {value} שניות.\n\n2️⃣ עכשיו שלח את הסרטון - אליו אעביר את הפנים (עד 20MB).", reply_markup=CANCEL_KB)
 
 
 async def swap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -549,6 +569,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.effective_chat.send_message(
                 f"🌸 {anime.STYLES[style][0]}\n\nשלח עכשיו תמונה או סרטון (סרטון: עד 20MB, נחתך ל-15 שניות).",
                 reply_markup=CANCEL_KB)
+    elif data.startswith("vlen:"):
+        await video_length_button(update, context, data[5:])
     elif data == "go:char":
         _drop_video_job(context)
         await start_char(update, context)
@@ -663,6 +685,10 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text("✏️ קודם צריך לסיים את ההגדרות (שמות / של מי הפנים).", reply_markup=CANCEL_KB)
         return
 
+    if step == "vlen":
+        await msg.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
+        return
+
     if step == "video":
         await msg.reply_text("🎬 עכשיו צריך לשלוח סרטון, לא תמונה.", reply_markup=CANCEL_KB)
         return
@@ -713,6 +739,9 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if context.user_data.get("step") == "chat":
         await msg.reply_text("💬 בסיפור בהודעות אפשר לשלוח טקסט או תמונות (לא סרטונים).", reply_markup=chat_kb(context))
+        return
+    if context.user_data.get("step") == "vlen":
+        await msg.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
         return
     if context.user_data.get("step") != "video":
         await msg.reply_text("כדי להחליף פנים בסרטון, בחר קודם מה לעשות:", reply_markup=home_keyboard(context))

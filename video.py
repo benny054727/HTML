@@ -9,7 +9,8 @@ from PIL import Image
 
 import faceswap as fs
 
-MAX_SECONDS = 15  # סרטון ארוך יותר נחתך
+MAX_SECONDS = 15  # ברירת מחדל: סרטון ארוך יותר נחתך
+LENGTH_CHOICES = (15, 30, 60)  # המשתמש בוחר כמה מהסרטון להחליף
 
 # fast: מהיר (10 פריימים לשנייה, עד 720p, בלי חידוד)
 # quality: איכותי (עד 30 פריימים לשנייה, עד 1080p, עם מודל החידוד שנבחר ב-/enhance)
@@ -73,7 +74,8 @@ def _out_size(w: int, h: int, short_side: int) -> tuple[int, int]:
 PICK_LIMIT = 10  # כמה פנים לכל היותר מציעים לבחירה
 
 
-def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: str = "auto") -> dict:
+def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: str = "auto",
+         max_seconds: int = MAX_SECONDS) -> dict:
     """עובר על הסרטון בפריים אחד לשנייה: מוצא את הפריים הראשון עם פנים, ובודק משקפיים בכמה פריימים.
 
     מחזיר {"img", "largest", "faces" (משמאל לימין), "remove_glasses", "total"}.
@@ -82,11 +84,11 @@ def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: st
     info = probe(in_path)
     fps = min(cfg["fps"], info["fps"])
     w, h = _out_size(info["width"], info["height"], cfg["short_side"])
-    seconds = min(info["duration"] or MAX_SECONDS, MAX_SECONDS)
+    seconds = min(info["duration"] or max_seconds, max_seconds)
     total = max(1, int(round(seconds * fps)))
 
     decoder = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-t", str(MAX_SECONDS), "-i", str(in_path),
+        ["ffmpeg", "-v", "error", "-t", str(max_seconds), "-i", str(in_path),
          "-vf", f"fps=1,scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     first = None
@@ -153,7 +155,8 @@ def numbered(sc: dict) -> bytes:
 
 def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path: Path,
                mode: str = "fast", enhance: str | None = None, color: float = 0.6,
-               progress=None, cancel=None, remove_glasses: bool = True, chosen: list | None = None) -> dict:
+               progress=None, cancel=None, remove_glasses: bool = True, chosen: list | None = None,
+               max_seconds: int = MAX_SECONDS) -> dict:
     """מחליף את הפנים הגדולות בכל פריים. progress(done, total) נקרא מדי פעם.
 
     chosen: פנים שנבחרו בפריים הסריקה - במקום "הגדולות", עוקבים אחריהן לאורך הסרטון.
@@ -164,18 +167,18 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
     info = probe(in_path)
     fps = min(cfg["fps"], info["fps"])
     w, h = _out_size(info["width"], info["height"], cfg["short_side"])
-    seconds = min(info["duration"] or MAX_SECONDS, MAX_SECONDS)
+    seconds = min(info["duration"] or max_seconds, max_seconds)
     total = max(1, int(round(seconds * fps)))
     enhance = enhance if cfg["enhance"] else None
 
     decoder = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-t", str(MAX_SECONDS), "-i", str(in_path),
+        ["ffmpeg", "-v", "error", "-t", str(max_seconds), "-i", str(in_path),
          "-vf", f"fps={fps},scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     encoder = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
-         "-t", str(MAX_SECONDS), "-i", str(in_path),
+         "-t", str(max_seconds), "-i", str(in_path),
          "-map", "0:v:0", "-map", "1:a:0?",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out_path)],
@@ -263,7 +266,7 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
         out_path.unlink(missing_ok=True)
         raise NoFaceInVideo()
     return {"frames": done, "swapped": swapped, "fps": fps, "size": (w, h),
-            "trimmed": info["duration"] > MAX_SECONDS + 0.5}
+            "trimmed": info["duration"] > max_seconds + 0.5}
 
 
 def _smooth(stats, prev):
