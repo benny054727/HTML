@@ -12,7 +12,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from common import (
-    BACK_HOME_KB, CANCEL_KB, CONSENT, PICK_LIMIT, STOP_KB, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _color,
+    BACK_HOME_KB, CANCEL_KB, CONSENT, PICK_LIMIT, STOP_KB, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _color_arg,
     _download, _drop_video_job, _enhance, _flush, _glasses, _load_swapper, _swap_lock, btn, log,
 )
 
@@ -154,7 +154,7 @@ async def story_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: 
     face = context.user_data.get("source")  # סיפור עם החלפת פנים
     context.user_data.clear()
     enhance = None if _enhance(context) == "off" else _enhance(context)
-    color = _color(context) / 100
+    color = _color_arg(context)
     remove_glasses = True if _glasses(context) == "always" else None
     workdir = workdir or Path(tempfile.mkdtemp(prefix="swapvideo_"))  # מתנקה אוטומטית בהפעלה
     out = workdir / "story.mp4"

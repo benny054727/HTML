@@ -395,8 +395,13 @@ class FaceSwapper:
             for _, kps, _ in mid_faces:
                 result = self._enhance_one(result, kps, model)
 
-        # שלב 4 (רשות): העברת צבע העור מהתמונה המקורית
-        if color > 0:
+        # שלב 4 (רשות): צבע העור - מהתמונה המקורית (color = 0..1),
+        # או BODY: הצבע של האדם בתמונת היעד עצמה, באותה תאורה - שיתאים לגוף שלו
+        if color == BODY:
+            tgt_arr = np.asarray(tgt_img)
+            for _, kps, _ in mid_faces:
+                result = _color_transfer(result, kps, _skin_stats(tgt_arr, kps), 1.0, res_stats)
+        elif color > 0:
             for _, kps, _ in mid_faces:
                 result = _color_transfer(result, kps, src.stats, color, res_stats)
         return result, mid_faces
@@ -460,7 +465,8 @@ class FaceSwapper:
         """לוקח את הפנים הגדולות בתמונת המקור ושם אותן על הפנים בתמונת היעד.
 
         enhance: מודל החידוד - "gpen" / "restore" / "gfpgan", או None בלי חידוד.
-        color: כמה מצבע העור של התמונה המקורית להעביר (0 = כלום, 1 = הכל).
+        color: כמה מצבע העור של התמונה המקורית להעביר (0 = כלום, 1 = הכל),
+               או BODY = צבע העור של האדם בתמונת היעד (כמו הגוף שלו).
 
         מחזיר (JPEG כבייטים, מספר הפנים שהוחלפו).
         """
@@ -568,6 +574,9 @@ def _skin_stats(img: np.ndarray, kps: np.ndarray) -> tuple[np.ndarray, np.ndarra
         return None
     lab = _rgb2lab(img[sel].astype(np.float64))
     return lab.mean(0), lab.std(0)
+
+
+BODY = "body"  # מצב צבע: הפנים החדשות בצבע העור של האדם בתמונת היעד (כמו הגוף שלו)
 
 
 def _color_transfer(result: np.ndarray, kps: np.ndarray, src_stats, strength: float,

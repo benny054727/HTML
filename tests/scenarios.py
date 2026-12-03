@@ -60,7 +60,8 @@ async def menus(h: Harness, env: Env) -> None:
     h.section("/id");                   await h.say("/id")
     h.section("text commands")
     for cmd in ("/enhance", "/enhance xyz", "/enhance gfpgan", "/color", "/color 45", "/color 200", "/color abc",
-                "/videomode", "/videomode fast", "/glasses", "/glasses always", "/glasses x"):
+                "/videomode", "/videomode fast", "/glasses", "/glasses always", "/glasses x", "/color body",
+                "/color", "/color גוף", "/color 60"):
         await h.say(cmd)
     h.section("stop with nothing running"); await h.press("stop")
     h.section("cancel");                await h.press("go:photo"); await h.press("cancel")
@@ -436,6 +437,24 @@ async def video_swap(h: Harness, env: Env) -> None:
         await _left(h, before)
 
 
+async def body_color(h: Harness, env: Env) -> None:
+    """מצב צבע 'כמו הגוף': בתמונה, בתמונה קבוצתית, בסרטון ובסרטון עם פנים שנבחרו."""
+    before = temp_dirs()
+    h.section("choose 'like the body'"); await h.press("menu:color"); await h.press("set:color:body")
+    h.section("photo");                 await h.press("go:photo"); await h.photo(env.photo("source.jpg"))
+    await h.photo(env.photo("target.jpg"))
+    h.section("group photo -> pick");   await h.press("go:photo"); await h.press("src:last", "photo")
+    await h.photo(env.photo("group.jpg")); await h.press("pick:1", "photo")
+    h.section("video");                 await h.press("go:video"); await h.press("src:last", "photo")
+    await h.video(env.photo("video.mp4")); await h.press("vjob:go", "photo")
+    group = env.photos / "group.mp4"
+    if group.exists():
+        h.section("group video -> pick 1 -> full video")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.video(group)
+        await h.press("vpick:1", "photo"); await h.press("vjob:go", "photo")
+    await _left(h, before)
+
+
 async def story_face(h: Harness, env: Env) -> None:
     before = temp_dirs()
     h.section("start face story");      await h.press("go:story"); await h.press("story:type:face")
@@ -488,4 +507,4 @@ async def anime_flow(h: Harness, env: Env) -> None:
 
 
 BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, style_3d, char_flow, startup]
-LOCAL = [photo_swap, video_swap, story_face, chat_face, char_local, anime_flow]
+LOCAL = [photo_swap, video_swap, body_color, story_face, chat_face, char_local, anime_flow]

@@ -12,7 +12,7 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from common import (
-    BACK_HOME_KB, CANCEL_KB, CONSENT, STOP_KB, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _color, _download,
+    BACK_HOME_KB, CANCEL_KB, CONSENT, STOP_KB, TG_UPLOAD_LIMIT, _Stopped, _active_cancels, _color_arg, _download,
     _drop_video_job, _enhance, _flush, _glasses, _load_swapper, _mark, _swap_lock, btn, log,
 )
 from flow_story import _story_pick
@@ -217,7 +217,7 @@ async def chat_make(update: Update, context: ContextTypes.DEFAULT_TYPE, music: P
     face, face_side = context.user_data.get("source"), context.user_data.get("chat_face_side")
     context.user_data.clear()
     enhance = None if _enhance(context) == "off" else _enhance(context)
-    color = _color(context) / 100
+    color = _color_arg(context)
     remove_glasses = True if _glasses(context) == "always" else None
     workdir = workdir or Path(tempfile.mkdtemp(prefix="swapvideo_"))  # מתנקה אוטומטית בהפעלה
     out = workdir / "chat.mp4"

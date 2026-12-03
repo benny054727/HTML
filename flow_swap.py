@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 
 from common import (
     BACK_HOME_KB, CANCEL_KB, PICK_LIMIT, STOP_KB, TG_DOWNLOAD_LIMIT, TG_UPLOAD_LIMIT, _Stopped, _active_cancels,
-    _color, _drop_video_job, _enhance, _flush, _glasses, _load_swapper, _swap_lock, _video_mode,
+    _color_arg, _drop_video_job, _enhance, _flush, _glasses, _load_swapper, _swap_lock, _video_mode,
     after_result_kb, btn, log,
 )
 
@@ -45,7 +45,7 @@ async def _photo_swap(update: Update, context: ContextTypes.DEFAULT_TYPE, source
                     return
             enhance = _enhance(context)
             enhance = None if enhance == "off" else enhance
-            color = _color(context) / 100
+            color = _color_arg(context)
             # אם מודל החידוד שנבחר לא הורד - מחליפים בלי חידוד ומודיעים
             missing = enhance if enhance and await asyncio.to_thread(swapper.enhancer, enhance) is None else None
             remove_glasses = True if _glasses(context) == "always" else None  # None = אוטומטי
@@ -128,7 +128,7 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "source": context.user_data["source"],
         "mode": _video_mode(context),
         "enhance": None if _enhance(context) == "off" else _enhance(context),
-        "color": _color(context) / 100,
+        "color": _color_arg(context),
         "glasses": _glasses(context),
         "workdir": Path(tempfile.mkdtemp(prefix="swapvideo_")),
     }

@@ -31,7 +31,7 @@ from telegram.ext import (
 
 from access import Access
 from common import (
-    _active_cancels, BACK_HOME_KB, btn, CANCEL_KB, _color, COLOR_CHOICES, CONSENT, _download, _drop_video_job,
+    _active_cancels, BACK_HOME_KB, btn, CANCEL_KB, _color, COLOR_BODY, COLOR_CHOICES, _color_label, CONSENT, _download, _drop_video_job,
     _enhance, ENHANCE_INFO, ENHANCE_SHORT, _glasses, GLASSES_INFO, GLASSES_SHORT, HOME_KEYBOARD, home_keyboard,
     HOME_TEXT, log, _mark, TG_DOWNLOAD_LIMIT, _video_mode, VIDEO_MODE_INFO, VIDEO_MODE_SHORT,
 )
@@ -89,7 +89,7 @@ def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
     else:
         text = "⚙️ הגדרות (לחץ כדי לשנות):"
         rows = [[btn(f"✨ חידוד: {ENHANCE_SHORT[_enhance(context)]}", "menu:enhance"),
-                 btn(f"🎨 צבע עור: {_color(context)}%", "menu:color")],
+                 btn(f"🎨 צבע עור: {_color_label(_color(context))}", "menu:color")],
                 [btn(f"⚙️ סרטון: {VIDEO_MODE_SHORT[_video_mode(context)]}", "menu:vmode"),
                  btn(f"👓 איכות: {GLASSES_SHORT[_glasses(context)]}", "menu:glasses")]]
     return text, InlineKeyboardMarkup(rows + [back])
@@ -103,10 +103,13 @@ def settings_menu(context, which: str) -> tuple[str, InlineKeyboardMarkup]:
         text = "✨ בחר חידוד פנים (אחרי ההחלפה):"
     elif which == "color":
         cur = _color(context)
-        rows = [[btn(_mark(v == cur, f"{v}%"), f"set:color:{v}") for v in COLOR_CHOICES]]
+        rows = [[btn(_mark(v == cur, f"{v}%"), f"set:color:{v}") for v in COLOR_CHOICES],
+                [btn(_mark(cur == COLOR_BODY, "🧍 כמו הגוף בתמונת היעד"), f"set:color:{COLOR_BODY}")]]
         text = ("🎨 כמה מצבע העור של התמונה המקורית להעביר?\n"
                 "0% = הצבע של תמונת היעד, 100% = הצבע של התמונה המקורית.\n"
-                "(ערך אחר: /color 45)")
+                "🧍 כמו הגוף = הפנים החדשות מקבלות את צבע העור של האדם בתמונת היעד (או בסרטון), "
+                "שיתאימו לצוואר ולגוף שלו.\n"
+                "(ערך אחר: /color 45, או /color body)")
     elif which == "glasses":
         cur = _glasses(context)
         rows = [[btn(_mark(k == cur, v), f"set:glasses:{k}")] for k, v in GLASSES_INFO.items()]
@@ -440,7 +443,11 @@ async def enhance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def color_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not context.args:
         text, kb = settings_menu(context, "color")
-        await update.message.reply_text(f"🎨 כרגע: {_color(context)}%\n\n{text}", reply_markup=kb)
+        await update.message.reply_text(f"🎨 כרגע: {_color_label(_color(context))}\n\n{text}", reply_markup=kb)
+        return
+    if context.args[0].lower() in (COLOR_BODY, "גוף"):
+        context.chat_data["color"] = COLOR_BODY
+        await update.message.reply_text("🎨 צבע עור: כמו הגוף בתמונת היעד", reply_markup=BACK_HOME_KB)
         return
     try:
         value = int(context.args[0].strip("%"))
@@ -585,6 +592,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.chat_data["enhance"] = value
         elif key == "color" and value.isdigit():
             context.chat_data["color"] = int(value)
+        elif key == "color" and value == COLOR_BODY:
+            context.chat_data["color"] = COLOR_BODY
         elif key == "vmode" and value in VIDEO_MODE_INFO:
             context.chat_data["video_mode"] = value
         elif key == "glasses" and value in GLASSES_INFO:
@@ -721,7 +730,7 @@ COMMANDS = [
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
     BotCommand("story", "סיפור בסרטון מכמה תמונות"),
     BotCommand("enhance", "בחירת חידוד פנים"),
-    BotCommand("color", "העברת צבע עור (0-100)"),
+    BotCommand("color", "צבע עור (0-100, או body = כמו הגוף)"),
     BotCommand("videomode", "מצב סרטונים: מהיר/איכותי"),
     BotCommand("glasses", "איכות ההחלפה: always (מלאה) / auto (מהיר)"),
     BotCommand("cancel", "ביטול / עצירת עיבוד"),

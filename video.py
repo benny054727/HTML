@@ -185,9 +185,11 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
     done = swapped = 0
     kps_s = None      # מיקום הפנים אחרי החלקה
     stats_s = None    # צבע העור בתוצאה אחרי החלקה
+    body_s = None     # צבע העור של האדם בסרטון (מצב "כמו הגוף") אחרי החלקה
     missing = 0
     tracks = None if chosen is None else [
-        {"c": _center(f), "s": f[0][2] - f[0][0], "kps_s": None, "stats": None, "miss": 0, "kps0": f[1]}
+        {"c": _center(f), "s": f[0][2] - f[0][0], "kps_s": None, "stats": None, "body": None, "miss": 0,
+         "kps0": f[1]}
         for f in chosen]
     try:
         while True:
@@ -220,18 +222,20 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
             elif kps_s is not None and missing < HOLD_FRAMES:
                 missing += 1
             else:
-                kps_s, stats_s = None, None
+                kps_s, stats_s, body_s = None, None, None
 
             if kps_s is not None:
                 face = [(None, kps_s, 1.0)]
                 result, _ = swapper.swap_image(src, img, face, enhance, 0, redetect=False,
                                                remove_glasses=remove_glasses)
-                if color > 0:
+                if color == fs.BODY:
+                    body_s = _smooth(fs._skin_stats(np.asarray(img), kps_s), body_s)
+                if color == fs.BODY or color > 0:
                     stats = fs._skin_stats(result, kps_s)
                     if stats is not None:
-                        stats_s = stats if stats_s is None else tuple(
-                            STATS_SMOOTH * a + (1 - STATS_SMOOTH) * b for a, b in zip(stats, stats_s))
-                        result = fs._color_transfer(result, kps_s, src.stats, color, stats_s)
+                        stats_s = _smooth(stats, stats_s)
+                        want, strength = (body_s, 1.0) if color == fs.BODY else (src.stats, color)
+                        result = fs._color_transfer(result, kps_s, want, strength, stats_s)
                 frame = result.clip(0, 255).astype(np.uint8).tobytes()
                 swapped += 1
             else:
@@ -260,6 +264,15 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
         raise NoFaceInVideo()
     return {"frames": done, "swapped": swapped, "fps": fps, "size": (w, h),
             "trimmed": info["duration"] > MAX_SECONDS + 0.5}
+
+
+def _smooth(stats, prev):
+    """ממוצע נע של צבע עור (לאורך הסרטון) - שהצבע לא יהבהב בין פריימים."""
+    if stats is None:
+        return prev
+    if prev is None:
+        return stats
+    return tuple(STATS_SMOOTH * a + (1 - STATS_SMOOTH) * b for a, b in zip(stats, prev))
 
 
 # ---------- מעקב אחרי פנים שנבחרו ----------
@@ -291,18 +304,21 @@ def _swap_tracked(swapper, src, img, faces, tracks, enhance, color, remove_glass
         else:
             tr["miss"] += 1
             if tr["miss"] > HOLD_FRAMES:
-                tr["kps_s"], tr["stats"] = None, None
+                tr["kps_s"], tr["stats"], tr["body"] = None, None, None
         if tr["kps_s"] is not None:
             active.append(tr)
     if not active:
         return None
     result, _ = swapper.swap_image(src, img, [(None, tr["kps_s"], 1.0) for tr in active], enhance, 0,
                                    redetect=False, remove_glasses=remove_glasses)
-    if color > 0:
+    if color == fs.BODY or color > 0:
+        frame = np.asarray(img)
         for tr in active:
+            if color == fs.BODY:
+                tr["body"] = _smooth(fs._skin_stats(frame, tr["kps_s"]), tr["body"])
             stats = fs._skin_stats(result, tr["kps_s"])
             if stats is not None:
-                tr["stats"] = stats if tr["stats"] is None else tuple(
-                    STATS_SMOOTH * a + (1 - STATS_SMOOTH) * b for a, b in zip(stats, tr["stats"]))
-                result = fs._color_transfer(result, tr["kps_s"], src.stats, color, tr["stats"])
+                tr["stats"] = _smooth(stats, tr["stats"])
+                want, strength = (tr["body"], 1.0) if color == fs.BODY else (src.stats, color)
+                result = fs._color_transfer(result, tr["kps_s"], want, strength, tr["stats"])
     return result.clip(0, 255).astype(np.uint8).tobytes()

@@ -50,6 +50,7 @@ ENHANCE_SHORT = {"gpen1024": "GPEN 1024", "gpen": "GPEN", "restore": "RestoreFor
 
 DEFAULT_COLOR = 60  # אחוז העברת צבע העור כברירת מחדל
 COLOR_CHOICES = (0, 30, 60, 100)
+COLOR_BODY = "body"  # מצב נוסף: צבע הפנים כמו הגוף של האדם בתמונת היעד (= faceswap.BODY)
 
 DEFAULT_VIDEO_MODE = "fast"
 VIDEO_MODE_INFO = {
@@ -70,8 +71,19 @@ def _enhance(context) -> str:
     return context.chat_data.get("enhance", DEFAULT_ENHANCE)
 
 
-def _color(context) -> int:
+def _color(context) -> int | str:
+    """אחוז (0-100), או COLOR_BODY."""
     return context.chat_data.get("color", DEFAULT_COLOR)
+
+
+def _color_label(value) -> str:
+    return "כמו הגוף" if value == COLOR_BODY else f"{value}%"
+
+
+def _color_arg(context) -> float | str:
+    """מה שעובר להחלפת הפנים: 0..1, או COLOR_BODY."""
+    value = _color(context)
+    return value if value == COLOR_BODY else value / 100
 
 
 def _video_mode(context) -> str:
