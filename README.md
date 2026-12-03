@@ -110,6 +110,7 @@ python translate.py get
 2. Real-ESRGAN מגדיל פי 2, ל-1024x1536 (מורד עם `download_models.py`)
 3. GPEN מחדד את הפנים (אם מודלי הפנים הורדו)
 
+ברירת המחדל היא צילום רחוק שמראה את כל הגוף ואת מה שסביב. כותבים 'מקרוב' / 'דיוקן' (או close-up / portrait) לפנים מקרוב.
 כ-2-4 דקות לתמונה. '🔁 עוד אחת' = דמות אחרת לאותו תיאור. מורידים את המודל (~2GB) פעם אחת, ובודקים בטרמינל:
 ```bash
 python imagegen.py char "a young woman with long brown hair, smiling, in a cafe"

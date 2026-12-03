@@ -8,6 +8,7 @@
 המודל יורד פעם אחת (~2GB) עם:  python imagegen.py char
 """
 
+import re
 import subprocess
 import sys
 import time
@@ -23,9 +24,16 @@ import imagegen
 ROOT = imagegen.MODELS / imagegen.CHAR_REPO.replace("/", "__")          # ריאליסטי (כמו צילום)
 OLD_ROOT = imagegen.MODELS / imagegen.CHAR_OLD_REPO.replace("/", "__")  # הראשון (יותר ציורי)
 WIDTH, HEIGHT = 512, 768
-PROMPT = ("RAW photo, {scene}, portrait photograph, natural skin texture with pores, detailed eyes, "
-          "sharp focus, soft natural light, shallow depth of field, 85mm lens, DSLR, film grain, fully clothed")
+# ברירת מחדל: צילום רחוק - רואים את כל הגוף, את מה שסביב ואת הפעולה
+PROMPT_FULL = ("RAW candid photo, {scene}, full body shot, wide shot, entire person visible from head to feet, "
+               "natural light, sharp focus, detailed face, natural skin texture, DSLR, film grain, fully clothed")
+# דיוקן מקרוב - רק כשמבקשים (portrait / close-up / face...)
+PROMPT_CLOSE = ("RAW photo, {scene}, portrait photograph, natural skin texture with pores, detailed eyes, "
+                "sharp focus, soft natural light, shallow depth of field, 85mm lens, DSLR, film grain, fully clothed")
+HEBREW_CLOSE = re.compile(r"דיוקן|מקרוב|תקריב|פנים")
+CLOSE_WORDS = re.compile(r"\b(portraits?|close[- ]?ups?|up close|closely|headshots?|faces?|selfies?)\b", re.I)
 UPSCALER = "real_esrgan_x2.onnx"
+DETAIL = 0.3  # כמה מהתמונה המקורית (מוגדלת רגיל) מחזירים אחרי ההגדלה - שהבגדים והרקע לא ייראו "מרוחים"
 TILE, PAD = 256, 32  # ההגדלה נעשית בחלקים קטנים - חוסך זיכרון
 MAX_FACES = 3
 
@@ -66,6 +74,12 @@ def _generate(root: Path, prompt: str, seed: int, out: Path, cancel=None) -> Non
         raise RuntimeError(f"character generation failed (exit code {p.returncode}) - maybe out of memory: {err}")
 
 
+def prompt_for(scene: str) -> str:
+    """צילום רחוק, או דיוקן אם ביקשו מקרוב."""
+    template = PROMPT_CLOSE if CLOSE_WORDS.search(scene) else PROMPT_FULL
+    return template.format(scene=scene.strip())
+
+
 def upscale(img: Image.Image, model_path: Path, cancel=None) -> Image.Image:
     """הגדלה פי 2 עם Real-ESRGAN, בחלקים של 256 (עם שוליים, כדי שלא יראו תפרים)."""
     import onnxruntime as ort
@@ -83,6 +97,8 @@ def upscale(img: Image.Image, model_path: Path, cancel=None) -> Image.Image:
             tile = padded[y:y + th + 2 * PAD, x:x + tw + 2 * PAD].transpose(2, 0, 1)[None]
             res = sess.run(None, {name: tile})[0][0].transpose(1, 2, 0)
             out[y * 2:(y + th) * 2, x * 2:(x + tw) * 2] = res[2 * PAD:2 * (PAD + th), 2 * PAD:2 * (PAD + tw)]
+    plain = np.asarray(img.convert("RGB").resize((w * 2, h * 2), Image.LANCZOS), np.float32) / 255.0
+    out = (1 - DETAIL) * out + DETAIL * plain
     return Image.fromarray((out.clip(0, 1) * 255).round().astype(np.uint8))
 
 
@@ -114,7 +130,7 @@ def make(swapper, scene: str, workdir: Path, seed: int, cancel=None, root: Path 
         raise aigen.ModelMissing()
     started = time.monotonic()
     raw = workdir / f"char_{seed}.png"
-    _generate(root, PROMPT.format(scene=scene.strip()), seed, raw, cancel)
+    _generate(root, prompt_for(scene), seed, raw, cancel)
     img = Image.open(raw).convert("RGB")
     models_dir = swapper._models_dir if swapper is not None else Path(__file__).parent / "models"
     if (models_dir / UPSCALER).is_file():

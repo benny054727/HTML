@@ -281,6 +281,10 @@ async def char_flow(h: Harness, env: Env) -> None:
     flow_create._load_swapper = no_face_models  # בלי מודלי פנים: בלי חידוד, וזה עדיין עובד
     character.UPSCALER = "no_upscaler.onnx"     # כאן: בלי הגדלה (נבדק עם המודל האמיתי ב-char_local)
     try:
+        h.section("framing: full body unless asked for close-up")
+        for text in ("a woman throwing trash into garbage bins", "woman portrait in a cafe", "Close-up of an old man",
+                     "a woman, up close"):
+            h.t.note(f"  {text} -> {'close-up' if 'portrait photograph' in character.prompt_for(text) else 'full body'}")
         character.ROOT = env.work / "no_char_model"
         h.section("start");                 await h.press("go:char")
         h.section("photo instead of text"); await h.photo(env.p[0])
@@ -319,6 +323,9 @@ async def char_flow(h: Harness, env: Env) -> None:
             translate.MODEL_DIR, translate.INFO = env.tr, env.tr / "info.json"
             try:
                 h.section("hebrew description -> translated"); await h.press("go:char"); await h.say("אישה בבית קפה")
+                h.state(last=h.ctx().chat_data["last_char"])
+                h.section("hebrew 'up close' -> close-up even if the translation drops it")
+                await h.press("go:char"); await h.say("אישה מקרוב")
                 h.state(last=h.ctx().chat_data["last_char"])
             finally:
                 translate.MODEL_DIR, translate.INFO = old_dir, old_dir / "info.json"

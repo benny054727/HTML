@@ -51,6 +51,7 @@ CHAR_PROMPT_TEXT = (
     "• אישה צעירה עם שיער חום ארוך, מחייכת, בבית קפה\n"
     "• גבר מבוגר עם זקן לבן, מעיל צמר, ברחוב בחורף\n"
     "• young woman with curly red hair, freckles, in a park\n\n"
+    "📏 התמונה מראה את כל הגוף. לפנים מקרוב כתוב גם 'מקרוב'.\n"
     "(כ-2-4 דקות, הכל בטלפון)"
 )
 
@@ -71,9 +72,13 @@ async def on_char_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, sce
     if len(scene) > 300:
         await msg.reply_text("✏️ התיאור ארוך מדי. נסה תיאור קצר יותר (עד 300 תווים):", reply_markup=CANCEL_KB)
         return
+    import character
+    close = character.HEBREW_CLOSE.search(scene)  # "מקרוב" / "דיוקן" - שיישאר גם אם התרגום ניסח אחרת
     scene = await _to_english(msg, scene)
     if scene is None:
         return
+    if close and not character.CLOSE_WORDS.search(scene):
+        scene += ", close-up portrait"
     if aigen.blocked(scene):
         await msg.reply_text("😕 את התיאור הזה אני לא יוצר. נסה תיאור אחר:", reply_markup=CANCEL_KB)
         return
