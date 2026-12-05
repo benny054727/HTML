@@ -149,20 +149,22 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         async with _swap_lock:
             if cancel.is_set():
                 raise _Stopped()
-            await status.edit_text("🔍 מחפש פנים בסרטון...", reply_markup=STOP_KB)
+            await status.edit_text("🔍 עובר על כל הסרטון ומחפש פנים...", reply_markup=STOP_KB)
             swapper = await asyncio.to_thread(_load_swapper)
             sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"],
                                          job["seconds"])
             job["scan"], job["remove_glasses"] = sc, sc["remove_glasses"]
-            if len(sc["faces"]) > 1:  # כמה אנשים - קודם בוחרים את מי להחליף
+            if len(sc["people"]) > 1:  # כמה אנשים לאורך הסרטון - קודם בוחרים את מי להחליף
                 numbered = await asyncio.to_thread(video.numbered, sc)
                 context.chat_data["video_job"] = job
                 keep = True
                 await status.delete()
-                nums = [btn(str(i), f"vpick:{i}") for i in range(1, len(sc["faces"]) + 1)]
+                nums = [btn(str(i), f"vpick:{i}") for i in range(1, len(sc["people"]) + 1)]
                 rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
                 rows.append([btn("👥 כולם", "vpick:all"), btn("❌ ביטול", "vjob:no")])
-                await msg.reply_photo(numbered, caption=f"👥 יש בסרטון {len(sc['faces'])} אנשים. את מי להחליף?",
+                await msg.reply_photo(numbered, caption=(f"👥 מצאתי בסרטון {len(sc['people'])} אנשים "
+                                                         "(בדקתי את כל הסרטון).\n"
+                                                         "את מי להחליף? הוא יוחלף לאורך כל הסרטון."),
                                       reply_markup=InlineKeyboardMarkup(rows))
                 return
             await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
@@ -213,8 +215,8 @@ async def on_video_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choi
     if not job or "scan" not in job or job.get("chosen"):
         await query.answer("פג תוקף - שלח את הסרטון שוב")
         return
-    faces = job["scan"]["faces"]
-    job["chosen"] = faces if choice == "all" else [faces[int(choice) - 1]]
+    people = job["scan"]["people"]
+    job["chosen"] = "all" if choice == "all" else people[int(choice) - 1]
     job["pick"] = choice
     await query.answer("👥 כולם" if choice == "all" else f"אדם {choice}")
     try:
@@ -290,7 +292,8 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
             try:
                 info = await asyncio.to_thread(video.swap_video, swapper, src, job["in_path"], out_path,
                                                job["mode"], job["enhance"], job["color"], progress, cancel,
-                                               job["remove_glasses"], job.get("chosen"), job["seconds"])
+                                               job["remove_glasses"], job.get("chosen"), job["seconds"],
+                                               job["scan"]["people"])
             except Exception:
                 await _flush(pending)
                 raise

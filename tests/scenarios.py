@@ -442,6 +442,33 @@ async def video_swap(h: Harness, env: Env) -> None:
         h.section("stale pick");        await h.press("vpick:2", "photo")
         await h.press("vjob:no", "photo")
         await _left(h, before)
+        # אדם אחד בהתחלה, והקבוצה נכנסת רק באמצע (ואז מתהפכת - כולם מחליפים מקום)
+        mixed = _mixed_video(env)
+        h.section("people who appear later are found -> pick one who came in later -> full video")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(mixed)
+        await h.press("vpick:3", "photo"); await h.press("vjob:go", "photo")
+        await _left(h, before)
+        h.section("same video -> everyone -> preview")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(mixed)
+        await h.press("vpick:all", "photo")
+        await h.press("vjob:no", "photo")
+        await _left(h, before)
+
+
+def _mixed_video(env: Env) -> Path:
+    """סרטון בדיקה: שנייה של אדם אחד, ואז הקבוצה, ואז הקבוצה במראה (האנשים מחליפים מקומות)."""
+    import subprocess
+    out = env.work / "mixed.mp4"
+    if not out.exists():
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-loop", "1", "-t", "1", "-i", str(env.photo("target.jpg")),
+             "-loop", "1", "-t", "1", "-i", str(env.photo("group.jpg")),
+             "-loop", "1", "-t", "1", "-i", str(env.photo("group.jpg")), "-filter_complex",
+             "[0]scale=640:442:force_original_aspect_ratio=decrease,pad=640:442:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=5[a];"
+             "[1]scale=640:442,setsar=1,fps=5[b];[2]scale=640:442,hflip,setsar=1,fps=5[c];"
+             "[a][b][c]concat=n=3:v=1[v]",
+             "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)], check=True)
+    return out
 
 
 async def body_color(h: Harness, env: Env) -> None:

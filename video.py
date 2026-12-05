@@ -71,14 +71,19 @@ def _out_size(w: int, h: int, short_side: int) -> tuple[int, int]:
     return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
 
-PICK_LIMIT = 10  # כמה פנים לכל היותר מציעים לבחירה
+PICK_LIMIT = 10  # כמה אנשים לכל היותר מציעים לבחירה
+CLUSTER_SIM = 0.35  # בסריקה: מאיזה דמיון (טביעת פנים) שתי פנים נחשבות אותו אדם
+TRACK_SIM = 0.3     # בהחלפה: מאיזה דמיון הפנים בפריים הן של האדם שנבחר
+NEAR_SIM = 0.15     # ...ואם הן בדיוק במקום שבו הוא היה רגע קודם (למשל פנים מהצד) - מספיק דמיון נמוך יותר
 
 
 def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: str = "auto",
          max_seconds: int = MAX_SECONDS) -> dict:
-    """עובר על הסרטון בפריים אחד לשנייה: מוצא את הפריים הראשון עם פנים, ובודק משקפיים בכמה פריימים.
+    """עובר על כל הסרטון (עד max_seconds) בפריים אחד לשנייה, ומקבץ את הפנים לאנשים לפי טביעת פנים.
 
-    מחזיר {"img", "largest", "faces" (משמאל לימין), "remove_glasses", "total"}.
+    כך כל אדם נספר פעם אחת - גם אם הוא זז, יצא וחזר, או נכנס רק באמצע הסרטון.
+    מחזיר {"img", "largest" (הפריים הראשון עם פנים), "people" (לפי סדר ההופעה), "group" (הפריים עם
+    הכי הרבה פנים), "remove_glasses", "total"}. כל אדם: {"emb", "n", "first", "img", "face"}.
     """
     cfg = MODES[mode]
     info = probe(in_path)
@@ -91,44 +96,82 @@ def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: st
         ["ffmpeg", "-v", "error", "-t", str(max_seconds), "-i", str(in_path),
          "-vf", f"fps=1,scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    first = None
+    first = group = None
+    people: list[dict] = []
     remove_glasses = glasses == "always"
     checked = 0
+    second = -1
     try:
         while True:
             raw = decoder.stdout.read(w * h * 3)
             if len(raw) < w * h * 3:
                 break
+            second += 1
             img = Image.frombytes("RGB", (w, h), raw)
             faces = swapper.detect(np.asarray(img))
             if not faces:
                 continue
             if first is None:
                 first = (img, faces)
-            if remove_glasses or checked >= GLASSES_CHECKS:
-                break
-            checked += 1
-            remove_glasses = swapper.has_glasses(img, faces[0])
+            if group is None or len(faces) > len(group[1]):
+                group = (img, faces)
+            if not remove_glasses and checked < GLASSES_CHECKS:
+                checked += 1
+                remove_glasses = swapper.has_glasses(img, faces[0])
+            _cluster(swapper, img, faces[:PICK_LIMIT * 2], people, second)
     finally:
         if decoder.poll() is None:
             decoder.kill()
             decoder.wait()
     if first is None:
         raise NoFaceInVideo()
+    people = sorted(people, key=lambda p: -p["n"])[:PICK_LIMIT]  # אם יש יותר מדי - הכי נוכחים
+    people.sort(key=lambda p: (p["first"], _center(p["face"])[0]))
     img, faces = first
     return {"img": img, "largest": faces[:1], "total": total, "remove_glasses": remove_glasses,
-            "faces": sorted(faces[:PICK_LIMIT], key=lambda f: (f[0][0] + f[0][2]) / 2)}
+            "people": people, "group": (group[0], group[1][:PICK_LIMIT])}
 
 
-def preview(swapper: fs.FaceSwapper, src: fs.Source, sc: dict, chosen: list | None = None, mode: str = "fast",
+def _cluster(swapper, img, faces, people, second) -> None:
+    """משייך כל פנים בפריים לאדם שכבר נמצא (הכי דומה), או פותח אדם חדש. שתי פנים באותו פריים = שני אנשים."""
+    taken = set()
+    for f in faces:
+        e = swapper.embedding(img, f[1])
+        best, best_sim = None, CLUSTER_SIM
+        for i, p in enumerate(people):
+            sim = float(e @ p["emb"])
+            if i not in taken and sim >= best_sim:
+                best, best_sim = i, sim
+        if best is None:
+            people.append({"sum": e.copy(), "emb": e, "n": 1, "first": second, "img": img, "face": f})
+            taken.add(len(people) - 1)
+            continue
+        p = people[best]
+        taken.add(best)
+        p["sum"] = p["sum"] + e
+        p["emb"] = p["sum"] / np.linalg.norm(p["sum"])
+        p["n"] += 1
+        if f[0][2] - f[0][0] > p["face"][0][2] - p["face"][0][0]:  # שומרים את ההופעה הכי גדולה (לתמונה ולתצוגה)
+            p["img"], p["face"] = img, f
+
+
+def preview(swapper: fs.FaceSwapper, src: fs.Source, sc: dict, chosen=None, mode: str = "fast",
             enhance: str | None = None, color: float = 0.6) -> tuple[bytes, float]:
-    """מחליף פנים בפריים של הסריקה (chosen, או הפנים הגדולות). מחזיר (JPEG, כמה שניות לקח)."""
+    """תצוגה מקדימה. chosen: None (הפנים הגדולות), "all" (כולם), או אדם מ-sc["people"].
+
+    מחזיר (JPEG, כמה שניות לקח)."""
     import time
     from io import BytesIO
 
+    if chosen is None:
+        img, faces = sc["img"], sc["largest"]
+    elif chosen == "all":
+        img, faces = sc["group"]
+    else:
+        img, faces = chosen["img"], [chosen["face"]]
     enhance = enhance if MODES[mode]["enhance"] else None
     started = time.monotonic()
-    result, _ = swapper.swap_image(src, sc["img"], chosen or sc["largest"], enhance, color, redetect=False,
+    result, _ = swapper.swap_image(src, img, faces, enhance, color, redetect=False,
                                    remove_glasses=sc["remove_glasses"])
     took = time.monotonic() - started
     out = BytesIO()
@@ -136,30 +179,45 @@ def preview(swapper: fs.FaceSwapper, src: fs.Source, sc: dict, chosen: list | No
     return out.getvalue(), took
 
 
-def preview_frame(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, mode: str = "fast",
-                  enhance: str | None = None, color: float = 0.6,
-                  glasses: str = "auto") -> tuple[bytes, float, int, bool]:
-    """סריקה + תצוגה מקדימה של הפנים הגדולות. מחזיר (JPEG, שניות לפריים, מספר פריימים, האם למחוק משקפיים)."""
-    sc = scan(swapper, in_path, mode, glasses)
-    jpg, took = preview(swapper, src, sc, None, mode, enhance, color)
-    return jpg, took, sc["total"], sc["remove_glasses"]
-
-
 def numbered(sc: dict) -> bytes:
-    """פריים הסריקה עם מספר על כל פנים - בשביל כפתורי הבחירה."""
+    """תמונה אחת עם הפנים של כל אדם שנמצא בסרטון, ממוספרות (1, 2, 3...) - בשביל כפתורי הבחירה."""
     from io import BytesIO
+    from PIL import ImageDraw, ImageFont
+
+    people, size, gap = sc["people"], 240, 12
+    cols = len(people) if len(people) <= 4 else (len(people) + 1) // 2
+    rows = (len(people) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * (size + gap) + gap, rows * (size + gap) + gap), (40, 40, 40))
+    d = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.truetype(str(Path(__file__).parent / "fonts" / "Rubik.ttf"), 40)
+    except OSError:
+        font = ImageFont.load_default()
+    for i, p in enumerate(people):
+        b = p["face"][0]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        iw, ih = p["img"].size
+        half = min(max(b[2] - b[0], b[3] - b[1]) * 0.8, iw / 2, ih / 2)  # קצת שוליים סביב הפנים
+        cx, cy = min(max(cx, half), iw - half), min(max(cy, half), ih - half)  # בלי פסים שחורים בקצה
+        thumb = p["img"].crop((int(cx - half), int(cy - half), int(cx + half), int(cy + half))).resize((size, size))
+        x, y = gap + (i % cols) * (size + gap), gap + (i // cols) * (size + gap)
+        sheet.paste(thumb, (x, y))
+        d.ellipse([x + 6, y + 6, x + 62, y + 62], fill=(255, 215, 0), outline=(0, 0, 0), width=2)
+        d.text((x + 34, y + 34), str(i + 1), font=font, fill=(0, 0, 0), anchor="mm")
     buf = BytesIO()
-    sc["img"].save(buf, "JPEG", quality=92)
-    return fs.number_faces(buf.getvalue(), sc["faces"])
+    sheet.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
 
 
 def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path: Path,
                mode: str = "fast", enhance: str | None = None, color: float = 0.6,
-               progress=None, cancel=None, remove_glasses: bool = True, chosen: list | None = None,
-               max_seconds: int = MAX_SECONDS) -> dict:
+               progress=None, cancel=None, remove_glasses: bool = True, chosen=None,
+               max_seconds: int = MAX_SECONDS, people: list | None = None) -> dict:
     """מחליף את הפנים הגדולות בכל פריים. progress(done, total) נקרא מדי פעם.
 
-    chosen: פנים שנבחרו בפריים הסריקה - במקום "הגדולות", עוקבים אחריהן לאורך הסרטון.
+    chosen: None = הפנים הגדולות. "all" = כל הפנים בכל פריים (גם מי שנכנס באמצע).
+    אדם מהסריקה = רק הוא, לפי טביעת הפנים שלו - לאורך כל הסרטון, גם אם הוא זז, יוצא וחוזר או עובר ליד
+    אחרים. people (כל האנשים מהסריקה) עוזר לא להתבלבל: פנים שדומות יותר למישהו אחר לא יוחלפו.
 
     cancel: threading.Event - אם הוא מופעל, העיבוד נעצר (Cancelled) והקובץ החלקי נמחק.
     """
@@ -190,10 +248,8 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
     stats_s = None    # צבע העור בתוצאה אחרי החלקה
     body_s = None     # צבע העור של האדם בסרטון (מצב "כמו הגוף") אחרי החלקה
     missing = 0
-    tracks = None if chosen is None else [
-        {"c": _center(f), "s": f[0][2] - f[0][0], "kps_s": None, "stats": None, "body": None, "miss": 0,
-         "kps0": f[1]}
-        for f in chosen]
+    tracks = None if chosen is None else []  # אנשים שעוקבים אחריהם כרגע
+    others = [p["emb"] for p in (people or []) if p is not chosen] if isinstance(chosen, dict) else []
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -203,8 +259,12 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
                 break
             img = Image.frombytes("RGB", (w, h), raw)
             faces = swapper.detect(np.asarray(img))
-            if tracks is not None:  # פנים שנבחרו: מעקב
-                frame = _swap_tracked(swapper, src, img, faces, tracks, enhance, color, remove_glasses)
+            if tracks is not None:  # אדם שנבחר / כולם: מעקב
+                if chosen == "all":
+                    _follow_all(faces[:PICK_LIMIT], tracks)
+                else:
+                    _follow_person(swapper, img, faces, tracks, chosen, others)
+                frame = _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses)
                 if frame is None:
                     frame = raw
                 else:
@@ -285,31 +345,66 @@ def _center(face) -> np.ndarray:
     return np.array([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
 
 
-def _swap_tracked(swapper, src, img, faces, tracks, enhance, color, remove_glasses) -> bytes | None:
-    """לכל פנים שנבחרו - מוצאים בפריים את הפנים הכי קרובות למקום האחרון שלהן, ומחליפים רק אותן."""
+def _new_track(face) -> dict:
+    return {"c": _center(face), "s": face[0][2] - face[0][0], "kps_s": face[1], "stats": None, "body": None,
+            "miss": 0}
+
+
+def _radius(tr) -> float:
+    return tr["s"] * (0.6 + 0.3 * min(tr["miss"], 6))  # כשהפנים "נעלמות" לרגע - מחפשים רחוק יותר
+
+
+def _follow(tr, face) -> None:
+    """מעדכן מעקב לפנים שנמצאו בפריים הזה (עם החלקה נגד רעידות)."""
+    bbox, kps, _ = face
+    eye_d = np.linalg.norm(kps[1] - kps[0])
+    if np.abs(kps - tr["kps_s"]).max() < eye_d * 0.5:
+        kps = KPS_SMOOTH * kps + (1 - KPS_SMOOTH) * tr["kps_s"]
+    tr.update(kps_s=kps, c=_center(face), s=bbox[2] - bbox[0], miss=0)
+
+
+def _follow_all(faces, tracks) -> None:
+    """כולם: כל פנים ממשיכות את המעקב הכי קרוב אליהן; פנים חדשות (מישהו נכנס) פותחות מעקב חדש."""
     used = set()
-    active = []
     for tr in tracks:
-        radius = tr["s"] * (0.6 + 0.3 * min(tr["miss"], 6))  # כשהן "נעלמות" לרגע - מחפשים רחוק יותר
-        best, best_d = None, radius
+        best, best_d = None, _radius(tr)
         for i, f in enumerate(faces):
             d = np.linalg.norm(_center(f) - tr["c"])
             if i not in used and d < best_d:
                 best, best_d = i, d
-        if best is not None:
-            used.add(best)
-            bbox, kps, _ = faces[best]
-            if tr["kps_s"] is not None:
-                eye_d = np.linalg.norm(kps[1] - kps[0])
-                if np.abs(kps - tr["kps_s"]).max() < eye_d * 0.5:
-                    kps = KPS_SMOOTH * kps + (1 - KPS_SMOOTH) * tr["kps_s"]
-            tr.update(kps_s=kps, c=_center(faces[best]), s=bbox[2] - bbox[0], miss=0)
-        else:
+        if best is None:
             tr["miss"] += 1
-            if tr["miss"] > HOLD_FRAMES:
-                tr["kps_s"], tr["stats"], tr["body"] = None, None, None
-        if tr["kps_s"] is not None:
-            active.append(tr)
+        else:
+            used.add(best)
+            _follow(tr, faces[best])
+    tracks.extend(_new_track(f) for i, f in enumerate(faces) if i not in used)
+
+
+def _follow_person(swapper, img, faces, tracks, person, others) -> None:
+    """אדם אחד: בכל פריים מחפשים את הפנים שלו לפי טביעת הפנים - לא לפי המקום."""
+    tr = tracks[0] if tracks else None
+    best, best_sim = None, -1.0
+    for f in faces:
+        e = swapper.embedding(img, f[1])
+        sim = float(e @ person["emb"])
+        if any(float(e @ o) > sim for o in others):  # דומות יותר למישהו אחר מהסרטון
+            continue
+        near = tr is not None and np.linalg.norm(_center(f) - tr["c"]) < _radius(tr)
+        if (sim >= TRACK_SIM or (near and sim >= NEAR_SIM)) and sim > best_sim:
+            best, best_sim = f, sim
+    if best is None:
+        if tr is not None:
+            tr["miss"] += 1
+    elif tr is None:
+        tracks.append(_new_track(best))
+    else:
+        _follow(tr, best)
+
+
+def _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses) -> bytes | None:
+    """מחליף את הפנים של כל מי שעוקבים אחריו (גם כמה פריימים אחרי שנעלם לרגע)."""
+    tracks[:] = [tr for tr in tracks if tr["miss"] <= HOLD_FRAMES]
+    active = tracks
     if not active:
         return None
     result, _ = swapper.swap_image(src, img, [(None, tr["kps_s"], 1.0) for tr in active], enhance, 0,
