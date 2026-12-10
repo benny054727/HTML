@@ -12,11 +12,11 @@
 # group stories
   ~edit-text: 📖 סיפורים - איזה סוג? || 📖 סיפור בסרטון<go:story> | 💬 סיפור בהודעות<go:chat> | ⬅️ חזרה<home>
 # group settings
-  ~edit-text: ⚙️ הגדרות (לחץ כדי לשנות): || ✨ חידוד: GPEN<menu:enhance> | 🎨 צבע עור: 60%<menu:color> | ⚙️ סרטון: מהיר<menu:vmode> | 👓 איכות: מלאה<menu:glasses> | ⬅️ חזרה<home>
+  ~edit-text: ⚙️ הגדרות (לחץ כדי לשנות): || ✨ חידוד: GPEN<menu:enhance> | 🎨 צבע עור: 0%<menu:color> | ⚙️ סרטון: מהיר<menu:vmode> | 👓 איכות: מלאה<menu:glasses> | ⬅️ חזרה<home>
 # settings enhance
   ~edit-text: ✨ בחר חידוד פנים (אחרי ההחלפה): || GPEN 1024 - איכות מקסימלית (קצת יותר איטי)<set:enhance:gpen1024> | ✅ GPEN - חידוד חזק, חד ומפורט<set:enhance:gpen> | RestoreFormer++ - חידוד טבעי<set:enhance:restore> | GFPGAN - חידוד עדין<set:enhance:gfpgan> | בלי חידוד - הכי מהיר<set:enhance:off> | ⬅️ חזרה להגדרות<grp:settings> | 🏠 תפריט ראשי<home>
 # settings color
-  ~edit-text: 🎨 כמה מצבע העור של התמונה המקורית להעביר? / 0% = הצבע של תמונת היעד, 100% = הצבע של התמונה המקורית. / 🧍 כמו הגוף = הפנים החדשות מקבלות את צבע העור של האדם בתמונת היעד (או בסרטון), שיתאימו לצוואר ולגוף שלו. / (ערך אחר: /color 45, או /color body) || 0%<set:color:0> | 30%<set:color:30> | ✅ 60%<set:color:60> | 100%<set:color:100> | 🧍 כמו הגוף בתמונת היעד<set:color:body> | ⬅️ חזרה להגדרות<grp:settings> | 🏠 תפריט ראשי<home>
+  ~edit-text: 🎨 כמה מצבע העור של התמונה המקורית להעביר? / 0% = הצבע של תמונת היעד, 100% = הצבע של התמונה המקורית. / 🧍 כמו הגוף = הפנים החדשות מקבלות את צבע העור של האדם בתמונת היעד (או בסרטון), שיתאימו לצוואר ולגוף שלו. / (ערך אחר: /color 45, או /color body) || ✅ 0%<set:color:0> | 30%<set:color:30> | 60%<set:color:60> | 100%<set:color:100> | 🧍 כמו הגוף בתמונת היעד<set:color:body> | ⬅️ חזרה להגדרות<grp:settings> | 🏠 תפריט ראשי<home>
 # settings vmode
   ~edit-text: ⚙️ בחר מצב לסרטונים: || ✅ מהיר - 10 פריימים לשנייה, עד 720p, בלי חידוד<set:vmode:fast> | איכותי - עד 30 פריימים לשנייה, עד 1080p, עם החידוד שנבחר (איטי מאוד!)<set:vmode:quality> | ⬅️ חזרה להגדרות<grp:settings> | 🏠 תפריט ראשי<home>
 # settings glasses

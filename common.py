@@ -48,7 +48,7 @@ ENHANCE_INFO = {
 }
 ENHANCE_SHORT = {"gpen1024": "GPEN 1024", "gpen": "GPEN", "restore": "RestoreFormer", "gfpgan": "GFPGAN", "off": "כבוי"}
 
-DEFAULT_COLOR = 60  # אחוז העברת צבע העור כברירת מחדל
+DEFAULT_COLOR = 0  # אחוז העברת צבע העור כברירת מחדל (0 = הצבע של תמונת היעד)
 COLOR_CHOICES = (0, 30, 60, 100)
 COLOR_BODY = "body"  # מצב נוסף: צבע הפנים כמו הגוף של האדם בתמונת היעד (= faceswap.BODY)
 
