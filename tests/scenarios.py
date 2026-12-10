@@ -227,6 +227,66 @@ async def translate_checks(h: Harness, env: Env) -> None:
         translate.MODEL_DIR, translate.INFO = old_dir, old_dir / "info.json"
 
 
+async def video_edit(h: Harness, env: Env) -> None:
+    """✂️ עריכת סרטון: בחירה מ'טלפון' מדומה (תיקייה), או סרטון קטן בטלגרם."""
+    import os
+    import subprocess
+    before = temp_dirs()
+    old_env, old_tz = os.environ.get("BOT_MEDIA_ROOT"), os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    phone = env.work / "phone"
+    try:
+        os.environ["BOT_MEDIA_ROOT"] = str(env.work / "no_storage")
+        h.section("start from the menu");    await h.press("grp:create"); await h.press("go:edit")
+        h.section("phone storage not enabled"); await h.press("edit:list")
+        h.section("text / photo instead of a video"); await h.say("hi"); await h.photo(env.p[0])
+
+        # 'הטלפון': סרטון עם סאונד במצלמה, סרטון בהורדות, וסרטון שהבוט עצמו יצר (לא מוצג)
+        for sub, name, sec, audio, mtime in (("DCIM/Camera", "cam.mp4", 10, True, 1_700_000_200),
+                                             ("Download", "dl.mp4", 4, False, 1_700_000_100),
+                                             ("Movies/mybot", "edit_old.mp4", 2, False, 1_700_000_300)):
+            (phone / sub).mkdir(parents=True, exist_ok=True)
+            out = phone / sub / name
+            cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size=320x240:rate=10:duration={sec}"]
+            if audio:
+                cmd += ["-f", "lavfi", "-i", f"sine=duration={sec}", "-c:a", "aac", "-shortest"]
+            subprocess.run(cmd + ["-pix_fmt", "yuv420p", str(out)], check=True)
+            os.utime(out, (mtime, mtime))
+        os.environ["BOT_MEDIA_ROOT"] = str(phone)
+        h.section("list the phone's videos (newest first, not the bot's own)"); await h.press("edit:list", "photo")
+        h.section("pick a number that isn't there"); await h.press("edit:f:7")
+        h.section("pick video 1");           await h.press("edit:f:1", "photo")
+        h.state()
+        h.section("video while segments are expected"); await h.video(env.video)
+        h.section("bad segments");           await h.say("abc")
+        h.section("end before start");       await h.say("0:05-0:02")
+        h.section("starts after the end");   await h.say("0:20-0:30")
+        h.section("two segments -> summary"); await h.say("0:01-0:03, 0:06-0:09")
+        h.section("change segments");        await h.press("edit:redo")
+        h.section("reorder + one per line + end past the video"); await h.say("0:08-0:15\n0-2")
+        h.state()
+        h.section("create");                 await h.press("edit:go", "photo")
+        saved = sorted(p.name.startswith("edit_2") for p in (phone / "Movies" / "mybot").glob("*.mp4"))
+        h.state(saved_in_phone=saved)
+        h.section("create again (stale)");   await h.press("edit:go")
+        await _left(h, before)
+
+        h.section("small video sent in Telegram")
+        await h.press("go:edit"); await h.video(env.video); await h.say("0-0.5"); await h.press("edit:go", "photo")
+        await _left(h, before)
+        h.section("cancel at the summary")
+        await h.press("go:edit"); await h.video(env.video); await h.say("0-0.5"); await h.press("cancel")
+        h.state()
+    finally:
+        for key, value in (("BOT_MEDIA_ROOT", old_env), ("TZ", old_tz)):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        time.tzset()
+
+
 async def style_3d(h: Harness, env: Env) -> None:
     import aigen
     import style3d
@@ -630,5 +690,5 @@ async def anime_flow(h: Harness, env: Env) -> None:
     await _left(h, before)
 
 
-BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, style_3d, char_flow, startup]
+BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, video_edit, style_3d, char_flow, startup]
 LOCAL = [photo_swap, two_faces, video_swap, two_faces_video, body_color, story_face, chat_face, char_local, anime_flow]

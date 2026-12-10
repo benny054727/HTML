@@ -25,7 +25,7 @@ from telegram.ext import ApplicationHandlerStop  # noqa: E402
 # פקודה -> שם הפונקציה בבוט (כמו ב-main של bot.py)
 COMMANDS = {
     "claim": "claim_cmd", "users": "users_cmd", "start": "start", "help": "help_cmd", "id": "id_cmd",
-    "swap": "swap_cmd", "swap2": "start_two", "swapvideo2": "start_vtwo", "swapvideo": "swapvideo_cmd", "anime": "show_anime_styles",
+    "swap": "swap_cmd", "swap2": "start_two", "swapvideo2": "start_vtwo", "edit": "start_edit", "swapvideo": "swapvideo_cmd", "anime": "show_anime_styles",
     "story": "story_start", "cancel": "cancel_cmd", "enhance": "enhance_cmd", "color": "color_cmd",
     "videomode": "videomode_cmd", "glasses": "glasses_cmd", "char": "start_char",
 }
@@ -44,8 +44,11 @@ def _kb(k) -> str:
     return " || " + " | ".join(f"{b.text}<{b.callback_data}>" for row in k.inline_keyboard for b in row)
 
 
+_EDIT_NAME = re.compile(r"edit_\d{8}_\d{6}(_\d+)?\.mp4")  # שם קובץ העריכה כולל שעה
+
+
 def _norm(text: str) -> str:
-    return _TIMES.sub(r"N \1", text.replace("\n", " / "))
+    return _EDIT_NAME.sub("edit_<time>.mp4", _TIMES.sub(r"N \1", text.replace("\n", " / ")))
 
 
 def _video_info(path: Path) -> str:
