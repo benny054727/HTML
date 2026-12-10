@@ -421,6 +421,25 @@ class FaceSwapper:
         Image.fromarray(result.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=95)
         return out.getvalue()
 
+    def has_face(self, image: bytes) -> bool:
+        """האם יש פנים בתמונה (לבדיקה מהירה של תמונת מקור)."""
+        return bool(self.detect(np.asarray(_open(image))))
+
+    def swap_pairs(self, pairs: list, target: bytes, enhance: str | None = "gpen", color: float = 0.6,
+                   remove_glasses: bool | None = None) -> bytes:
+        """כמה פנים מקור שונות בתמונה אחת: pairs = [(תמונת מקור, פנים בתמונת היעד), ...].
+
+        כל זוג עובר את כל שלבי ההחלפה, אחד אחרי השני, על אותה תמונה.
+        """
+        tgt_img = _open(target)
+        for source, face in pairs:
+            src = self.prepare_source(source)
+            result, _ = self.swap_image(src, tgt_img, [face], enhance, color, remove_glasses=remove_glasses)
+            tgt_img = Image.fromarray(result.clip(0, 255).astype(np.uint8))
+        out = BytesIO()
+        tgt_img.save(out, "JPEG", quality=95)
+        return out.getvalue()
+
     def identify(self, target: bytes, faces: list, known: list, thresh: float = 0.45, margin: float = 0.1) -> list:
         """אילו מהפנים (faces) הן של אנשים שכבר נבחרו (known = טביעות פנים). מחזיר רשימת מספרים (0..).
 

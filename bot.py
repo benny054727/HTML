@@ -45,7 +45,10 @@ from flow_story import (
     story_button, story_caption, STORY_KB, story_make, STORY_MUSIC_KB, story_photo, STORY_PHOTOS_TEXT,
     story_pick_button, story_start,
 )
-from flow_swap import on_pick, on_video_job_button, on_video_pick, _photo_swap, video_received
+from flow_swap import (
+    TWO_STEPS, on_pick, on_two_pick, on_video_job_button, on_video_pick, _photo_swap, start_two, two_photo,
+    video_received,
+)
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -78,7 +81,8 @@ def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
     back = [btn("⬅️ חזרה", "home")]
     if name == "swap":
         text = "🔄 החלפת פנים - במה?"
-        rows = [[btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")]]
+        rows = [[btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
+                [btn("👫 2 פרצופים בתמונה", "go:two")]]
     elif name == "create":
         text = "🎨 יצירה וסגנון - מה לעשות?"
         rows = [[btn("👤 דמות AI", "go:char"), btn("🌸 הפוך לאנימה", "go:anime")],
@@ -149,6 +153,11 @@ HELP_TEXT = (
     "1. 🔄 החלפת פנים ← 'החלפה בתמונה'\n"
     "2. שולחים תמונה מקורית - ממנה נלקחות הפנים\n"
     "3. שולחים תמונת יעד - אליה מועברות הפנים\n\n"
+    "👫 2 פרצופים בתמונה:\n"
+    "1. 🔄 החלפת פנים ← '2 פרצופים בתמונה'\n"
+    "2. שולחים תמונת פנים 1, ואז תמונת פנים 2\n"
+    "3. שולחים את התמונה שבה מחליפים (עם לפחות 2 אנשים)\n"
+    "4. בוחרים על מי לשים את פנים 1 ועל מי את פנים 2\n\n"
     "🎬 החלפה בסרטון:\n"
     "1. 🔄 החלפת פנים ← 'החלפה בסרטון'\n"
     "2. שולחים תמונה מקורית\n"
@@ -158,7 +167,7 @@ HELP_TEXT = (
     "אפשר לעצור עיבוד באמצע עם '⛔ עצור עיבוד'.\n\n"
     "🙂 הבוט זוכר את התמונה המקורית האחרונה - אפשר להשתמש בה שוב בלחיצה.\n\n"
     "⚙️ ההגדרות (חידוד, צבע עור, מצב סרטון, איכות) נשמרות עד שמשנים אותן.\n\n"
-    "פקודות: /swap /swapvideo /char /enhance /color /videomode /cancel\n\n"
+    "פקודות: /swap /swap2 /swapvideo /char /enhance /color /videomode /cancel\n\n"
     f"{CONSENT}"
 )
 
@@ -357,6 +366,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text != HOME_TEXT and context.user_data.get("step") == "vlen":
         await update.message.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
         return
+    if text != HOME_TEXT and context.user_data.get("step") in ("two_pick", "pickface"):
+        await update.message.reply_text("👥 קודם בחר בכפתורים על מי לשים את הפנים (או ❌ ביטול).")
+        return
     if text != HOME_TEXT and context.user_data.get("step"):
         await update.message.reply_text("📎 מחכה לקובץ. לביטול:", reply_markup=CANCEL_KB)
         return
@@ -524,6 +536,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await on_pick(update, context, data[5:])
         return
 
+    if data.startswith("two:"):
+        await on_two_pick(update, context, data[4:])
+        return
+
     if data.startswith("vpick:"):
         await on_video_pick(update, context, data[6:])
         return
@@ -594,6 +610,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             import style3d
             delta = -style3d.STEP if data == "3d:less" else style3d.STEP
             await run_3d(update, context, last["photo"], style3d.clamp(last["strength"] + delta))
+    elif data == "go:two":
+        await start_two(update, context)
     elif data.startswith("go:"):
         await begin_flow(update, context, data[3:])
     elif data.startswith("grp:"):
@@ -645,6 +663,10 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if step in ("source", "vsource", "story_face", "chat_face"):
         await _accept_source(update, context, await _download(update))
+        return
+
+    if step in TWO_STEPS:
+        await two_photo(update, context)
         return
 
     if step == "charprompt":
@@ -743,6 +765,9 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if context.user_data.get("step") == "vlen":
         await msg.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
         return
+    if context.user_data.get("step") in TWO_STEPS:
+        await msg.reply_text("👫 כאן צריך לשלוח תמונה, לא סרטון.", reply_markup=CANCEL_KB)
+        return
     if context.user_data.get("step") != "video":
         await msg.reply_text("כדי להחליף פנים בסרטון, בחר קודם מה לעשות:", reply_markup=home_keyboard(context))
         return
@@ -754,6 +779,7 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 COMMANDS = [
     BotCommand("start", "דף הבית"),
     BotCommand("swap", "החלפת פנים בתמונה"),
+    BotCommand("swap2", "2 פרצופים שונים בתמונה אחת"),
     BotCommand("swapvideo", "החלפת פנים בסרטון"),
     BotCommand("char", "דמות AI - אדם שלא קיים"),
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
@@ -830,6 +856,7 @@ def main() -> None:
     app.add_handler(CommandHandler("time", time_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("swap", swap_cmd))
+    app.add_handler(CommandHandler("swap2", start_two))
     app.add_handler(CommandHandler("swapvideo", swapvideo_cmd))
     app.add_handler(CommandHandler("char", start_char))
     app.add_handler(CommandHandler("anime", show_anime_styles))

@@ -25,7 +25,7 @@ from telegram.ext import ApplicationHandlerStop  # noqa: E402
 # פקודה -> שם הפונקציה בבוט (כמו ב-main של bot.py)
 COMMANDS = {
     "claim": "claim_cmd", "users": "users_cmd", "start": "start", "help": "help_cmd", "id": "id_cmd",
-    "swap": "swap_cmd", "swapvideo": "swapvideo_cmd", "anime": "show_anime_styles",
+    "swap": "swap_cmd", "swap2": "start_two", "swapvideo": "swapvideo_cmd", "anime": "show_anime_styles",
     "story": "story_start", "cancel": "cancel_cmd", "enhance": "enhance_cmd", "color": "color_cmd",
     "videomode": "videomode_cmd", "glasses": "glasses_cmd", "char": "start_char",
 }

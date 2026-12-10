@@ -12,9 +12,9 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from common import (
-    BACK_HOME_KB, CANCEL_KB, PICK_LIMIT, STOP_KB, TG_DOWNLOAD_LIMIT, TG_UPLOAD_LIMIT, _Stopped, _active_cancels,
+    BACK_HOME_KB, CANCEL_KB, CONSENT, PICK_LIMIT, STOP_KB, TG_DOWNLOAD_LIMIT, TG_UPLOAD_LIMIT, _Stopped, _active_cancels,
     _color_arg, _drop_video_job, _enhance, _flush, _glasses, _load_swapper, _swap_lock, _video_mode,
-    after_result_kb, btn, log,
+    _download, after_result_kb, btn, log,
 )
 
 
@@ -98,6 +98,131 @@ async def on_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: st
     source, target = ud["source"], ud["target"]
     ud.clear()
     await _photo_swap(update, context, source, target, chosen)
+
+
+# ---------- 2 פרצופים שונים בתמונה אחת ----------
+
+TWO_STEPS = ("two_src1", "two_src2", "two_target", "two_pick")
+
+
+async def start_two(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """👫 2 פרצופים בתמונה: פנים 1, פנים 2, תמונת יעד, ואז על מי לשים כל אחת."""
+    _drop_video_job(context)
+    context.user_data.clear()
+    context.user_data["step"] = "two_src1"
+    await update.effective_chat.send_message(
+        "👫 2 פרצופים בתמונה\n\n"
+        "כל אחד מ-2 אנשים בתמונה יקבל פנים אחרות.\n\n"
+        f"1️⃣ שלח עכשיו את תמונת פנים 1.\n\n{CONSENT}", reply_markup=CANCEL_KB)
+
+
+async def two_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """תמונה בתוך '2 פרצופים': פנים 1 / פנים 2 / תמונת היעד."""
+    ud, chat = context.user_data, update.effective_chat
+    step = ud.get("step")
+    if step == "two_pick":
+        await update.message.reply_text("👥 קודם בחר בכפתורים על מי לשים את הפנים (או ❌ ביטול).")
+        return
+    image = await _download(update)
+    async with _swap_lock:
+        swapper = await asyncio.to_thread(_load_swapper)
+        if step in ("two_src1", "two_src2"):
+            ok = await asyncio.to_thread(swapper.has_face, image)
+        else:
+            faces = await asyncio.to_thread(swapper.faces_for_pick, image, PICK_LIMIT)
+    if ud.get("step") != step:  # בוטל בזמן הבדיקה
+        return
+    if step in ("two_src1", "two_src2"):
+        n = 1 if step == "two_src1" else 2
+        if not ok:
+            await chat.send_message(f"😕 לא מצאתי פנים בתמונה הזאת. שלח תמונה אחרת של פנים {n}.",
+                                    reply_markup=CANCEL_KB)
+            return
+        ud[f"src{n}"] = image
+        if n == 1:
+            ud["step"] = "two_src2"
+            await chat.send_message("✅ פנים 1 התקבלו.\n\n2️⃣ עכשיו שלח את תמונת פנים 2.", reply_markup=CANCEL_KB)
+        else:
+            ud["step"] = "two_target"
+            await chat.send_message("✅ פנים 2 התקבלו.\n\n"
+                                    "3️⃣ עכשיו שלח את התמונה שבה מחליפים (עם לפחות 2 אנשים).", reply_markup=CANCEL_KB)
+        return
+    if len(faces) < 2:
+        await chat.send_message(
+            f"😕 מצאתי בתמונה {'אדם אחד' if faces else 'אף פנים'}. צריך תמונה עם לפחות 2 אנשים - שלח תמונה אחרת.",
+            reply_markup=CANCEL_KB)
+        return
+    import faceswap
+    numbered = await asyncio.to_thread(faceswap.number_faces, image, faces)
+    ud.update(step="two_pick", target=image, faces=faces, first=None)
+    await chat.send_photo(numbered, caption=f"👥 יש בתמונה {len(faces)} אנשים.\n\n1️⃣ על מי לשים את פנים 1?",
+                          reply_markup=_two_kb(len(faces), None))
+
+
+def _two_kb(count: int, skip: int | None) -> InlineKeyboardMarkup:
+    nums = [btn(str(i), f"two:{i}") for i in range(1, count + 1) if i != skip]
+    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+    rows.append([btn("❌ ביטול", "cancel")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def on_two_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
+    """נבחר על מי לשים את פנים 1 (ואז פנים 2)."""
+    query, ud = update.callback_query, context.user_data
+    faces = ud.get("faces") or []
+    if ud.get("step") != "two_pick" or not choice.isdigit() or not 1 <= int(choice) <= len(faces) \
+            or int(choice) == ud.get("first"):
+        await query.answer("הבחירה הזו כבר לא בתוקף")
+        return
+    await query.answer(f"אדם {choice}")
+    try:
+        await query.edit_message_reply_markup(None)
+    except BadRequest:
+        pass
+    if ud.get("first") is None:
+        ud["first"] = int(choice)
+        left = [i for i in range(1, len(faces) + 1) if i != ud["first"]]
+        if len(left) > 1:  # יש עוד מבחר - שואלים
+            await update.effective_chat.send_message(
+                f"✅ פנים 1 ← אדם {choice}.\n\n2️⃣ על מי לשים את פנים 2? (המספרים בתמונה למעלה)",
+                reply_markup=_two_kb(len(faces), ud["first"]))
+            return
+        choice = str(left[0])  # נשאר רק אדם אחד - הוא מקבל את פנים 2
+    first, second = ud["first"], int(choice)
+    pairs = [(ud["src1"], faces[first - 1]), (ud["src2"], faces[second - 1])]
+    target = ud["target"]
+    ud.clear()
+    await _two_swap(update, context, pairs, target, first, second)
+
+
+async def _two_swap(update: Update, context: ContextTypes.DEFAULT_TYPE, pairs: list, target: bytes,
+                    first: int, second: int) -> None:
+    chat = update.effective_chat
+    status = await chat.send_message(f"⏳ מחליף 2 פרצופים (פנים 1 ← אדם {first}, פנים 2 ← אדם {second})...")
+    await chat.send_action("upload_photo")
+    try:
+        async with _swap_lock:
+            swapper = await asyncio.to_thread(_load_swapper)
+            enhance = _enhance(context)
+            enhance = None if enhance == "off" else enhance
+            missing = enhance if enhance and await asyncio.to_thread(swapper.enhancer, enhance) is None else None
+            remove_glasses = True if _glasses(context) == "always" else None
+            result = await asyncio.to_thread(swapper.swap_pairs, pairs, target, enhance, _color_arg(context),
+                                             remove_glasses)
+    except FileNotFoundError as e:
+        log.error("חסרים קבצי מודלים: %s", e)
+        await status.edit_text(f"❌ חסרים קבצי המודלים: {e}\n\nב-Termux הרץ: python download_models.py",
+                               reply_markup=BACK_HOME_KB)
+        return
+    except Exception:
+        log.exception("החלפת 2 פרצופים נכשלה")
+        await status.edit_text("❌ משהו השתבש. נסה שוב.", reply_markup=after_result_kb("two"))
+        return
+    await status.delete()
+    caption = "✅ הנה! שני האנשים הוחלפו, כל אחד בפנים שלו."
+    if missing:
+        caption += f"\n\n⚠️ מודל החידוד '{missing}' לא הורד, אז התמונה בלי חידוד."
+    await chat.send_photo(result, caption=caption, reply_markup=after_result_kb("two"))
 
 
 # ---------- סרטון ----------

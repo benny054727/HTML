@@ -391,6 +391,45 @@ async def photo_swap(h: Harness, env: Env) -> None:
     await h.photo(env.photo("target.jpg"))
 
 
+async def two_faces(h: Harness, env: Env) -> None:
+    """👫 2 פרצופים שונים בתמונה אחת."""
+    h.section("start from the menu");   await h.press("grp:swap"); await h.press("go:two")
+    h.section("text instead of a photo"); await h.say("hi")
+    h.section("video instead of a photo"); await h.video(env.photo("video.mp4"))
+    h.section("face 1 without a face"); await h.photo(env.p[0])
+    h.section("face 1");                await h.photo(env.photo("source.jpg"))
+    h.section("face 2");                await h.photo(env.photo("target.jpg"))
+    h.section("target with one person"); await h.photo(env.photo("target.jpg"))
+    h.section("group target -> who gets face 1?"); await h.photo(env.photo("group.jpg"))
+    h.state()
+    h.section("photo while picking");   await h.photo(env.photo("target.jpg"))
+    h.section("text while picking");    await h.say("hi")
+    h.section("face 1 -> person 2");    await h.press("two:2", "photo")
+    h.section("same person again (not offered)"); await h.press("two:2")
+    h.section("face 2 -> person 4 -> result"); await h.press("two:4")
+    h.section("stale pick");            await h.press("two:1")
+    h.section("again via /swap2, two people -> 2nd is automatic")
+    await h.say("/swap2"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+    await h.photo(_pair_photo(env)); await h.press("two:2", "photo")
+    h.section("cancel while picking")
+    await h.press("go:two"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+    await h.photo(env.photo("group.jpg")); await h.press("cancel", "photo")
+    h.state()
+
+
+def _pair_photo(env: Env) -> Path:
+    """תמונה עם בדיוק 2 אנשים (תמונת היעד פעמיים, זו ליד זו)."""
+    from PIL import Image
+    out = env.work / "pair.jpg"
+    if not out.exists():
+        img = Image.open(env.photo("target.jpg")).convert("RGB")
+        img.thumbnail((480, 480))
+        pair = Image.new("RGB", (img.width * 2, img.height))
+        pair.paste(img, (0, 0)); pair.paste(img.transpose(Image.FLIP_LEFT_RIGHT), (img.width, 0))
+        pair.save(out, quality=92)
+    return out
+
+
 async def video_swap(h: Harness, env: Env) -> None:
     before = temp_dirs()
     vid = env.photo("video.mp4")
@@ -541,4 +580,4 @@ async def anime_flow(h: Harness, env: Env) -> None:
 
 
 BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, style_3d, char_flow, startup]
-LOCAL = [photo_swap, video_swap, body_color, story_face, chat_face, char_local, anime_flow]
+LOCAL = [photo_swap, two_faces, video_swap, body_color, story_face, chat_face, char_local, anime_flow]
