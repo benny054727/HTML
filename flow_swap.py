@@ -159,6 +159,23 @@ async def two_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                           reply_markup=_two_kb(len(faces), None))
 
 
+def _sel_kb(count: int, selected: list, prefix: str, skip=(), all_button: bool = False) -> InlineKeyboardMarkup:
+    """בחירה של כמה מספרים: לחיצה מסמנת ✅ (ולחיצה נוספת מבטלת), ואז 'סיימתי לבחור'."""
+    nums = [btn(f"✅ {i}" if i in selected else str(i), f"{prefix}:{i}") for i in range(1, count + 1) if i not in skip]
+    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+    if selected:
+        rows.append([btn("✅ סיימתי לבחור", f"{prefix}:done")])
+    rows.append(([btn("👥 כולם", f"{prefix}:all")] if all_button else []) + [btn("❌ ביטול", "vjob:no")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _who(nums: list) -> str:
+    return f"אדם {nums[0]}" if len(nums) == 1 else "אנשים " + ", ".join(map(str, nums))
+
+
+MULTI_HINT = "אפשר לסמן כמה מספרים (למשל אם אותו אדם מופיע פעמיים), ואז '✅ סיימתי לבחור'."
+
+
 def _two_kb(count: int, skip: int | None, prefix: str = "two") -> InlineKeyboardMarkup:
     nums = [btn(str(i), f"{prefix}:{i}") for i in range(1, count + 1) if i != skip]
     rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
@@ -263,30 +280,52 @@ async def vtwo_source(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def on_vt_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
-    """2 פרצופים בסרטון: נבחר על מי לשים את פנים 1 (ואז פנים 2) -> תצוגה מקדימה."""
+    """2 פרצופים בסרטון: מסמנים על מי לשים את פנים 1 (אפשר כמה), 'סיימתי', ואז אותו דבר לפנים 2."""
     query = update.callback_query
     job = context.chat_data.get("video_job")
     people = job["scan"]["people"] if job and job.get("two") and "scan" in job else []
-    if not people or job.get("chosen") or not choice.isdigit() or not 1 <= int(choice) <= len(people) \
-            or int(choice) == job.get("first"):
+    first = (job.get("first") or []) if people else []
+    if not people or job.get("chosen") or not (choice == "done" or (
+            choice.isdigit() and 1 <= int(choice) <= len(people) and int(choice) not in first)):
         await query.answer("הבחירה הזו כבר לא בתוקף")
         return
-    await query.answer(f"אדם {choice}")
+    sel = job.setdefault("sel", [])
+    if choice != "done":  # מסמנים / מבטלים סימון
+        n = int(choice)
+        sel.remove(n) if n in sel else sel.append(n)
+        await query.answer(f"✅ אדם {n}" if n in sel else f"בוטל: אדם {n}")
+        try:
+            await query.edit_message_reply_markup(_sel_kb(len(people), sel, "vt2", first))
+        except BadRequest:
+            pass
+        return
+    if not sel:
+        await query.answer("קודם סמן לפחות מספר אחד")
+        return
+    if not first and len(sel) == len(people):
+        await query.answer("צריך להשאיר לפחות אדם אחד לפנים 2")
+        return
+    await query.answer()
     try:
         await query.edit_message_reply_markup(None)
     except BadRequest:
         pass
     chat = update.effective_chat
-    if job.get("first") is None:
-        job["first"] = int(choice)
-        left = [i for i in range(1, len(people) + 1) if i != job["first"]]
+    if not first:
+        job["first"], job["sel"] = sorted(sel), []
+        left = [i for i in range(1, len(people) + 1) if i not in job["first"]]
         if len(left) > 1:
-            await chat.send_message(f"✅ פנים 1 ← אדם {choice}.\n\n2️⃣ על מי לשים את פנים 2? (המספרים בתמונה למעלה)",
-                                    reply_markup=_two_kb(len(people), job["first"], "vt2"))
+            await chat.send_message(f"✅ פנים 1 ← {_who(job['first'])}.\n\n"
+                                    f"2️⃣ על מי לשים את פנים 2? (המספרים בתמונה למעלה)\n{MULTI_HINT}",
+                                    reply_markup=_sel_kb(len(people), [], "vt2", job["first"]))
             return
-        choice = str(left[0])  # נשאר רק אדם אחד - הוא מקבל את פנים 2
-    job["pick"] = (job["first"], int(choice))
-    job["chosen"] = [people[job["first"] - 1], people[int(choice) - 1]]
+        second = left  # נשאר רק אדם אחד - הוא מקבל את פנים 2
+    else:
+        second = sorted(sel)
+    first = job["first"]
+    job["pick"] = (first, second)
+    job["chosen"] = [people[i - 1] for i in first + second]
+    job["src_of"] = [0] * len(first) + [1] * len(second)  # איזה פנים מקור לכל אחד מהנבחרים
     status = await chat.send_message("🔍 מכין תצוגה מקדימה...")
     try:
         async with _swap_lock:
@@ -368,21 +407,19 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 keep = True
                 await status.delete()
                 await msg.reply_photo(numbered, caption=(f"👥 מצאתי בסרטון {count} אנשים (בדקתי את כל הסרטון).\n\n"
-                                                         "1️⃣ על מי לשים את פנים 1?"),
-                                      reply_markup=_two_kb(count, None, "vt2"))
+                                                         f"1️⃣ על מי לשים את פנים 1?\n{MULTI_HINT}"),
+                                      reply_markup=_sel_kb(count, [], "vt2"))
                 return
             if len(sc["people"]) > 1:  # כמה אנשים לאורך הסרטון - קודם בוחרים את מי להחליף
                 numbered = await asyncio.to_thread(video.numbered, sc)
                 context.chat_data["video_job"] = job
                 keep = True
                 await status.delete()
-                nums = [btn(str(i), f"vpick:{i}") for i in range(1, len(sc["people"]) + 1)]
-                rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
-                rows.append([btn("👥 כולם", "vpick:all"), btn("❌ ביטול", "vjob:no")])
                 await msg.reply_photo(numbered, caption=(f"👥 מצאתי בסרטון {len(sc['people'])} אנשים "
                                                          "(בדקתי את כל הסרטון).\n"
-                                                         "את מי להחליף? הוא יוחלף לאורך כל הסרטון."),
-                                      reply_markup=InlineKeyboardMarkup(rows))
+                                                         "את מי להחליף? הוא יוחלף לאורך כל הסרטון.\n"
+                                                         f"{MULTI_HINT}"),
+                                      reply_markup=_sel_kb(len(sc["people"]), [], "vpick", all_button=True))
                 return
             await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
             preview_jpg, sec_per_frame = await _make_preview(swapper, job)
@@ -406,9 +443,13 @@ async def _make_preview(swapper, job: dict) -> tuple[bytes, float]:
     import video
     if job.get("two"):
         sources = [await asyncio.to_thread(swapper.prepare_source, s) for s in job["sources"]]
-        return await asyncio.to_thread(video.preview_pairs, swapper, sources, job["chosen"], job["scan"],
-                                       job["in_path"], job["mode"], job["enhance"], job["color"])
+        groups = [(src, [p for p, g in zip(job["chosen"], job["src_of"]) if g == k]) for k, src in enumerate(sources)]
+        return await asyncio.to_thread(video.preview_groups, swapper, groups, job["scan"], job["in_path"],
+                                       job["mode"], job["enhance"], job["color"])
     src = await asyncio.to_thread(swapper.prepare_source, job["source"])
+    if isinstance(job.get("chosen"), list):  # סומנו כמה מספרים
+        return await asyncio.to_thread(video.preview_groups, swapper, [(src, job["chosen"])], job["scan"],
+                                       job["in_path"], job["mode"], job["enhance"], job["color"])
     return await asyncio.to_thread(video.preview, swapper, src, job["scan"], job.get("chosen"), job["mode"],
                                    job["enhance"], job["color"])
 
@@ -418,9 +459,9 @@ async def _send_preview(chat, job: dict, preview_jpg: bytes, sec_per_frame: floa
     minutes = max(1, round(sec_per_frame * total * 1.15 / 60))  # +15% לפירוק והרכבה
     who = ""
     if job.get("two"):
-        who = f"👫 פנים 1 ← אדם {job['pick'][0]}, פנים 2 ← אדם {job['pick'][1]}\n"
+        who = f"👫 פנים 1 ← {_who(job['pick'][0])}, פנים 2 ← {_who(job['pick'][1])}\n"
     elif job.get("chosen"):
-        who = "👥 כל האנשים\n" if job.get("pick") == "all" else f"👤 אדם מספר {job['pick']}\n"
+        who = "👥 כל האנשים\n" if job.get("pick") == "all" else f"👤 {_who(job['pick'])}\n"
     await chat.send_photo(
         preview_jpg,
         caption=(f"👀 תצוגה מקדימה - ככה ייראו הפנים בסרטון.\n\n{who}"
@@ -432,16 +473,34 @@ async def _send_preview(chat, job: dict, preview_jpg: bytes, sec_per_frame: floa
 
 
 async def on_video_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, choice: str) -> None:
-    """נבחר אדם (או כולם) בסרטון -> תצוגה מקדימה של הבחירה."""
+    """מסמנים את מי להחליף בסרטון (אפשר כמה), 'סיימתי' (או 'כולם') -> תצוגה מקדימה."""
     query = update.callback_query
     job = context.chat_data.get("video_job")
-    if not job or "scan" not in job or job.get("chosen"):
+    people = job["scan"]["people"] if job and "scan" in job and not job.get("two") else []
+    if not people or job.get("chosen") or not (choice in ("all", "done") or (
+            choice.isdigit() and 1 <= int(choice) <= len(people))):
         await query.answer("פג תוקף - שלח את הסרטון שוב")
         return
-    people = job["scan"]["people"]
-    job["chosen"] = "all" if choice == "all" else people[int(choice) - 1]
-    job["pick"] = choice
-    await query.answer("👥 כולם" if choice == "all" else f"אדם {choice}")
+    sel = job.setdefault("sel", [])
+    if choice.isdigit():  # מסמנים / מבטלים סימון
+        n = int(choice)
+        sel.remove(n) if n in sel else sel.append(n)
+        await query.answer(f"✅ אדם {n}" if n in sel else f"בוטל: אדם {n}")
+        try:
+            await query.edit_message_reply_markup(_sel_kb(len(people), sel, "vpick", all_button=True))
+        except BadRequest:
+            pass
+        return
+    if choice == "done" and not sel:
+        await query.answer("קודם סמן לפחות מספר אחד")
+        return
+    if choice == "all":
+        job["chosen"], job["pick"] = "all", "all"
+    else:
+        job["pick"] = sorted(sel)
+        chosen = [people[i - 1] for i in job["pick"]]
+        job["chosen"] = chosen[0] if len(chosen) == 1 else chosen
+    await query.answer("👥 כולם" if choice == "all" else _who(job["pick"]))
     try:
         await query.edit_message_reply_markup(None)
     except BadRequest:
@@ -472,7 +531,10 @@ async def on_video_job_button(update: Update, context: ContextTypes.DEFAULT_TYPE
     await query.answer()
     if action != "go":
         shutil.rmtree(job["workdir"], ignore_errors=True)
-        await query.edit_message_caption("❌ בוטל.", reply_markup=after_result_kb(_kind(job)))
+        try:
+            await query.edit_message_caption("❌ בוטל.", reply_markup=after_result_kb(_kind(job)))
+        except BadRequest:  # הודעת טקסט (השאלה על פנים 2)
+            await query.edit_message_text("❌ בוטל.", reply_markup=after_result_kb(_kind(job)))
         return
     await query.edit_message_caption("👀 תצוגה מקדימה - אושר ✅")
     await process_video(update, context, job)
@@ -497,7 +559,8 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
 
             sources = None
             if job.get("two"):
-                sources = [await asyncio.to_thread(swapper.prepare_source, s) for s in job["sources"]]
+                prepared = [await asyncio.to_thread(swapper.prepare_source, s) for s in job["sources"]]
+                sources = [prepared[g] for g in job["src_of"]]  # לכל אחד מהנבחרים - הפנים שלו
             src = sources[0] if sources else await asyncio.to_thread(swapper.prepare_source, job["source"])
             loop = asyncio.get_running_loop()
             started, last = time.monotonic(), [0.0, -1]

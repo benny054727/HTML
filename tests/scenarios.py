@@ -477,7 +477,9 @@ async def video_swap(h: Harness, env: Env) -> None:
     if group.exists():
         h.section("group video -> pick 1 -> preview")
         await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(group)
-        await h.press("vpick:1", "photo")
+        h.section("done before marking anyone"); await h.press("vpick:done", "photo")
+        h.section("mark 1, mark 2, unmark 2"); await h.press("vpick:1"); await h.press("vpick:2"); await h.press("vpick:2")
+        h.section("done -> preview");   await h.press("vpick:done", "photo")
         h.section("stale pick");        await h.press("vpick:2", "photo")
         await h.press("vjob:no", "photo")
         await _left(h, before)
@@ -485,12 +487,17 @@ async def video_swap(h: Harness, env: Env) -> None:
         mixed = _mixed_video(env)
         h.section("people who appear later are found -> pick one who came in later -> full video")
         await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(mixed)
-        await h.press("vpick:3", "photo"); await h.press("vjob:go", "photo")
+        await h.press("vpick:3"); await h.press("vpick:done", "photo"); await h.press("vjob:go", "photo")
         await _left(h, before)
         h.section("same video -> everyone -> preview")
         await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(mixed)
         await h.press("vpick:all", "photo")
         await h.press("vjob:no", "photo")
+        await _left(h, before)
+        h.section("same video -> mark two people (3 and 6) -> preview of both -> full video")
+        await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(mixed)
+        await h.press("vpick:3"); await h.press("vpick:6"); await h.press("vpick:done", "photo")
+        await h.press("vjob:go", "photo")
         await _left(h, before)
 
 
@@ -527,17 +534,30 @@ async def two_faces_video(h: Harness, env: Env) -> None:
     h.section("again: video with people who come in later -> who gets face 1?")
     await h.say("/swapvideo2"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
     await h.press("vlen:15"); await h.video(mixed)
-    h.section("face 1 -> person 3");    await h.press("vt2:3", "photo")
-    h.section("same person again (not offered)"); await h.press("vt2:3")
-    h.section("face 2 -> person 6 -> preview"); await h.press("vt2:6", "photo")
+    h.section("done before marking");  await h.press("vt2:done")
+    h.section("mark everyone for face 1 -> not allowed")
+    for i in range(1, 8):
+        await h.press(f"vt2:{i}")
+    await h.press("vt2:done")
+    h.section("unmark all but 3 and 5 -> face 1 done")
+    for i in (1, 2, 4, 6, 7):
+        await h.press(f"vt2:{i}")
+    await h.press("vt2:done")
+    h.section("face 1's people are not offered for face 2"); await h.press("vt2:3")
+    h.section("face 2 -> person 6 -> preview"); await h.press("vt2:6"); await h.press("vt2:done", "photo")
     h.section("stale pick");            await h.press("vt2:1")
     h.section("continue -> full video"); await h.press("vjob:go", "photo")
     await _left(h, before)
     h.section("people who are never together -> side-by-side preview -> cancel")
     await h.press("go:vtwo"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
     await h.press("vlen:15"); await h.video(mixed)
-    await h.press("vt2:1", "photo"); await h.press("vt2:2", "photo")
+    await h.press("vt2:1"); await h.press("vt2:done"); await h.press("vt2:2"); await h.press("vt2:done", "photo")
     await h.press("vjob:no", "photo")
+    await _left(h, before)
+    h.section("cancel at the face 2 question")
+    await h.press("go:vtwo"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+    await h.press("vlen:15"); await h.video(mixed)
+    await h.press("vt2:1"); await h.press("vt2:done"); await h.press("vjob:no")
     await _left(h, before)
 
 
@@ -555,7 +575,7 @@ async def body_color(h: Harness, env: Env) -> None:
     if group.exists():
         h.section("group video -> pick 1 -> full video")
         await h.press("go:video"); await h.press("src:last", "photo"); await h.press("vlen:15"); await h.video(group)
-        await h.press("vpick:1", "photo"); await h.press("vjob:go", "photo")
+        await h.press("vpick:1"); await h.press("vpick:done", "photo"); await h.press("vjob:go", "photo")
     await _left(h, before)
 
 

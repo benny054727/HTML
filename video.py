@@ -424,6 +424,11 @@ def _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses) -> 
     tracks[:] = [tr for tr in tracks if tr["miss"] <= HOLD_FRAMES]
     if not tracks:
         return None
+    # אותו אדם סומן פעמיים (שני מספרים): מעקב "מחכה" שיושב על פנים שמעקב אחר תפס עכשיו - לא מחליפים פעמיים
+    found = [tr for tr in tracks if tr["miss"] == 0 and "who" in tr]
+    tracks[:] = [tr for tr in tracks if tr["miss"] == 0 or "who" not in tr or
+                 not any(o.get("src") is tr.get("src") and np.linalg.norm(o["c"] - tr["c"]) < _radius(tr)
+                         for o in found)]
     groups: dict[int, list] = {}
     for tr in tracks:
         groups.setdefault(id(tr.get("src", src)), []).append(tr)
@@ -447,31 +452,46 @@ def _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses) -> 
     return result.tobytes()
 
 
-# ---------- כמה אנשים, כל אחד עם פנים משלו: תצוגה מקדימה ----------
+# ---------- כמה אנשים שנבחרו (אולי עם פנים שונות): תצוגה מקדימה ----------
 
-def preview_pairs(swapper: fs.FaceSwapper, sources: list, persons: list, sc: dict, in_path: Path,
-                  mode: str = "fast", enhance: str | None = None, color: float = 0.6) -> tuple[bytes, float]:
-    """תצוגה מקדימה כשכל אדם מקבל פנים אחרות: פריים שבו כולם מופיעים יחד (אם יש),
-    ואחרת - כל אחד בפריים שלו, זה ליד זה. מחזיר (JPEG, כמה שניות לקח פריים אחד)."""
+def preview_groups(swapper: fs.FaceSwapper, groups: list, sc: dict, in_path: Path,
+                   mode: str = "fast", enhance: str | None = None, color: float = 0.6) -> tuple[bytes, float]:
+    """תצוגה מקדימה כשנבחרו כמה מספרים: groups = [(פנים מקור, [אנשים מהסריקה]), ...].
+
+    מחפשים פריים שבו מופיע לפחות אחד מכל קבוצה (וכמה שיותר מהנבחרים). אם אין כזה -
+    כל קבוצה בפריים שלה, זה ליד זה. מחזיר (JPEG, כמה שניות לקח פריים אחד).
+    """
     import time
     from io import BytesIO
 
     enhance = enhance if MODES[mode]["enhance"] else None
     remove_glasses = sc["remove_glasses"]
-    together = sorted(set.intersection(*(set(p["seconds"]) for p in persons)))
-    img = _frame_at(in_path, together[0], sc["size"]) if together else None
+    persons = [p for _, ps in groups for p in ps]
+    sources = [src for src, ps in groups for _ in ps]
+    gid = [i for i, (_, ps) in enumerate(groups) for _ in ps]
+    seen: dict[int, list] = {}  # שנייה -> [אילו קבוצות, כמה נבחרים]
+    for k, p in enumerate(persons):
+        for sec in set(p["seconds"]):
+            entry = seen.setdefault(sec, [set(), 0])
+            entry[0].add(gid[k])
+            entry[1] += 1
+    best = max(seen, key=lambda sec: (len(seen[sec][0]), seen[sec][1], -sec)) if seen else None
     tracks: list = []
+    img = None
+    if best is not None and len(seen[best][0]) == len(groups):
+        img = _frame_at(in_path, best, sc["size"])
     if img is not None:
         others = [p["emb"] for p in sc["people"] if not any(p is c for c in persons)]
         _follow_people(swapper, img, swapper.detect(np.asarray(img)), tracks, persons, others, sources)
     started = time.monotonic()
-    if len(tracks) == len(persons):  # כולם נמצאו באותו פריים
+    if {gid[t.get("who", 0)] for t in tracks} == set(range(len(groups))):  # כל הקבוצות באותו פריים
         out_img = Image.frombytes("RGB", img.size,
                                   _swap_tracked(swapper, None, img, tracks, enhance, color, remove_glasses))
         took = time.monotonic() - started
-    else:  # לא מופיעים יחד - כל אחד בפריים שלו
+    else:  # לא מופיעים יחד - כל קבוצה בפריים שלה (האדם שנראה הכי הרבה)
         parts = []
-        for source, person in zip(sources, persons):
+        for source, members in groups:
+            person = max(members, key=lambda p: p["n"])
             result, _ = swapper.swap_image(source, person["img"], [person["face"]], enhance, color,
                                            redetect=False, remove_glasses=remove_glasses)
             parts.append(Image.fromarray(result.clip(0, 255).astype(np.uint8)))
