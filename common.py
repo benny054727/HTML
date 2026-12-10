@@ -116,6 +116,11 @@ def home_keyboard(context) -> InlineKeyboardMarkup:
     ])
 
 
+VIDEO_LENGTH_TEXT = "✅ קיבלתי.\n\n⏱️ כמה מהסרטון להחליף? (סרטון ארוך יותר ייחתך. ארוך יותר = לוקח יותר זמן)"
+VIDEO_LENGTH_KB = InlineKeyboardMarkup(
+    [[btn(f"{n} שניות", f"vlen:{n}") for n in (15, 30, 60)], [btn("❌ ביטול", "cancel")]])
+
+
 def after_result_kb(kind: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[btn("🔁 עוד אחד", f"go:{kind}"), btn("🏠 תפריט ראשי", "home")]])
 

@@ -510,6 +510,37 @@ def _mixed_video(env: Env) -> Path:
     return out
 
 
+async def two_faces_video(h: Harness, env: Env) -> None:
+    """👫 2 פרצופים שונים בסרטון."""
+    before = temp_dirs()
+    mixed = _mixed_video(env)
+    h.section("start from the menu");   await h.press("grp:swap"); await h.press("go:vtwo")
+    h.section("video before the faces"); await h.video(mixed)
+    h.section("face 1 without a face"); await h.photo(env.p[0])
+    h.section("face 1");                await h.photo(env.photo("source.jpg"))
+    h.section("face 2 -> length question"); await h.photo(env.photo("target.jpg"))
+    h.section("video before choosing a length"); await h.video(mixed)
+    h.section("choose 15 seconds");     await h.press("vlen:15")
+    h.section("photo instead of video"); await h.photo(env.photo("target.jpg"))
+    h.section("video with one person"); await h.video(env.photo("video.mp4"))
+    await _left(h, before)
+    h.section("again: video with people who come in later -> who gets face 1?")
+    await h.say("/swapvideo2"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+    await h.press("vlen:15"); await h.video(mixed)
+    h.section("face 1 -> person 3");    await h.press("vt2:3", "photo")
+    h.section("same person again (not offered)"); await h.press("vt2:3")
+    h.section("face 2 -> person 6 -> preview"); await h.press("vt2:6", "photo")
+    h.section("stale pick");            await h.press("vt2:1")
+    h.section("continue -> full video"); await h.press("vjob:go", "photo")
+    await _left(h, before)
+    h.section("people who are never together -> side-by-side preview -> cancel")
+    await h.press("go:vtwo"); await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+    await h.press("vlen:15"); await h.video(mixed)
+    await h.press("vt2:1", "photo"); await h.press("vt2:2", "photo")
+    await h.press("vjob:no", "photo")
+    await _left(h, before)
+
+
 async def body_color(h: Harness, env: Env) -> None:
     """מצב צבע 'כמו הגוף': בתמונה, בתמונה קבוצתית, בסרטון ובסרטון עם פנים שנבחרו."""
     before = temp_dirs()
@@ -580,4 +611,4 @@ async def anime_flow(h: Harness, env: Env) -> None:
 
 
 BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, style_3d, char_flow, startup]
-LOCAL = [photo_swap, two_faces, video_swap, body_color, story_face, chat_face, char_local, anime_flow]
+LOCAL = [photo_swap, two_faces, video_swap, two_faces_video, body_color, story_face, chat_face, char_local, anime_flow]

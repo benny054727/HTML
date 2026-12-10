@@ -129,7 +129,7 @@ def scan(swapper: fs.FaceSwapper, in_path: Path, mode: str = "fast", glasses: st
     people.sort(key=lambda p: (p["first"], _center(p["face"])[0]))
     img, faces = first
     return {"img": img, "largest": faces[:1], "total": total, "remove_glasses": remove_glasses,
-            "people": people, "group": (group[0], group[1][:PICK_LIMIT])}
+            "people": people, "group": (group[0], group[1][:PICK_LIMIT]), "size": (w, h)}
 
 
 def _cluster(swapper, img, faces, people, second) -> None:
@@ -143,7 +143,8 @@ def _cluster(swapper, img, faces, people, second) -> None:
             if i not in taken and sim >= best_sim:
                 best, best_sim = i, sim
         if best is None:
-            people.append({"sum": e.copy(), "emb": e, "n": 1, "first": second, "img": img, "face": f})
+            people.append({"sum": e.copy(), "emb": e, "n": 1, "first": second, "img": img, "face": f,
+                           "seconds": [second]})
             taken.add(len(people) - 1)
             continue
         p = people[best]
@@ -151,6 +152,7 @@ def _cluster(swapper, img, faces, people, second) -> None:
         p["sum"] = p["sum"] + e
         p["emb"] = p["sum"] / np.linalg.norm(p["sum"])
         p["n"] += 1
+        p["seconds"].append(second)
         if f[0][2] - f[0][0] > p["face"][0][2] - p["face"][0][0]:  # שומרים את ההופעה הכי גדולה (לתמונה ולתצוגה)
             p["img"], p["face"] = img, f
 
@@ -212,7 +214,8 @@ def numbered(sc: dict) -> bytes:
 def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path: Path,
                mode: str = "fast", enhance: str | None = None, color: float = 0.6,
                progress=None, cancel=None, remove_glasses: bool = True, chosen=None,
-               max_seconds: int = MAX_SECONDS, people: list | None = None) -> dict:
+               max_seconds: int = MAX_SECONDS, people: list | None = None,
+               sources: list | None = None) -> dict:
     """מחליף את הפנים הגדולות בכל פריים. progress(done, total) נקרא מדי פעם.
 
     chosen: None = הפנים הגדולות. "all" = כל הפנים בכל פריים (גם מי שנכנס באמצע).
@@ -249,7 +252,8 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
     body_s = None     # צבע העור של האדם בסרטון (מצב "כמו הגוף") אחרי החלקה
     missing = 0
     tracks = None if chosen is None else []  # אנשים שעוקבים אחריהם כרגע
-    others = [p["emb"] for p in (people or []) if p is not chosen] if isinstance(chosen, dict) else []
+    picked = [chosen] if isinstance(chosen, dict) else chosen if isinstance(chosen, list) else []
+    others = [p["emb"] for p in (people or []) if not any(p is c for c in picked)]
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -262,8 +266,8 @@ def swap_video(swapper: fs.FaceSwapper, src: fs.Source, in_path: Path, out_path:
             if tracks is not None:  # אדם שנבחר / כולם: מעקב
                 if chosen == "all":
                     _follow_all(faces[:PICK_LIMIT], tracks)
-                else:
-                    _follow_person(swapper, img, faces, tracks, chosen, others)
+                else:  # אדם אחד, או כמה אנשים שכל אחד מקבל פנים משלו (sources)
+                    _follow_people(swapper, img, faces, tracks, picked, others, sources)
                 frame = _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses)
                 if frame is None:
                     frame = raw
@@ -380,43 +384,117 @@ def _follow_all(faces, tracks) -> None:
     tracks.extend(_new_track(f) for i, f in enumerate(faces) if i not in used)
 
 
-def _follow_person(swapper, img, faces, tracks, person, others) -> None:
-    """אדם אחד: בכל פריים מחפשים את הפנים שלו לפי טביעת הפנים - לא לפי המקום."""
-    tr = tracks[0] if tracks else None
-    best, best_sim = None, -1.0
-    for f in faces:
-        e = swapper.embedding(img, f[1])
-        sim = float(e @ person["emb"])
-        if any(float(e @ o) > sim for o in others):  # דומות יותר למישהו אחר מהסרטון
-            continue
-        near = tr is not None and np.linalg.norm(_center(f) - tr["c"]) < _radius(tr)
-        if (sim >= TRACK_SIM or (near and sim >= NEAR_SIM)) and sim > best_sim:
-            best, best_sim = f, sim
-    if best is None:
-        if tr is not None:
-            tr["miss"] += 1
-    elif tr is None:
-        tracks.append(_new_track(best))
-    else:
-        _follow(tr, best)
+def _follow_people(swapper, img, faces, tracks, persons, others, sources=None) -> None:
+    """לכל אדם שנבחר: בכל פריים מחפשים את הפנים שלו לפי טביעת הפנים - לא לפי המקום.
+
+    פנים שדומות יותר למישהו אחר (גם לאדם אחר שנבחר) לא נחשבות שלו - כך שני אנשים לא מתחלפים ביניהם.
+    sources: פנים מקור לכל אדם (באותו סדר), או None = כולם מקבלים את אותן פנים.
+    """
+    embs = [swapper.embedding(img, f[1]) for f in faces]
+    for k, person in enumerate(persons):
+        rivals = others + [p["emb"] for j, p in enumerate(persons) if j != k]
+        tr = next((t for t in tracks if t.get("who", 0) == k), None)
+        best, best_sim = None, -1.0
+        for f, e in zip(faces, embs):
+            sim = float(e @ person["emb"])
+            if any(float(e @ o) > sim for o in rivals):  # דומות יותר למישהו אחר מהסרטון
+                continue
+            near = tr is not None and np.linalg.norm(_center(f) - tr["c"]) < _radius(tr)
+            if (sim >= TRACK_SIM or (near and sim >= NEAR_SIM)) and sim > best_sim:
+                best, best_sim = f, sim
+        if best is None:
+            if tr is not None:
+                tr["miss"] += 1
+        elif tr is None:
+            tr = _new_track(best)
+            if len(persons) > 1:
+                tr["who"] = k
+            if sources:
+                tr["src"] = sources[k]
+            tracks.append(tr)
+        else:
+            _follow(tr, best)
 
 
 def _swap_tracked(swapper, src, img, tracks, enhance, color, remove_glasses) -> bytes | None:
-    """מחליף את הפנים של כל מי שעוקבים אחריו (גם כמה פריימים אחרי שנעלם לרגע)."""
+    """מחליף את הפנים של כל מי שעוקבים אחריו (גם כמה פריימים אחרי שנעלם לרגע).
+
+    מעקב עם "src" מקבל את הפנים שלו; השאר - את src.
+    """
     tracks[:] = [tr for tr in tracks if tr["miss"] <= HOLD_FRAMES]
-    active = tracks
-    if not active:
+    if not tracks:
         return None
-    result, _ = swapper.swap_image(src, img, [(None, tr["kps_s"], 1.0) for tr in active], enhance, 0,
-                                   redetect=False, remove_glasses=remove_glasses)
-    if color == fs.BODY or color > 0:
-        frame = np.asarray(img)
-        for tr in active:
-            if color == fs.BODY:
-                tr["body"] = _smooth(fs._skin_stats(frame, tr["kps_s"]), tr["body"])
-            stats = fs._skin_stats(result, tr["kps_s"])
-            if stats is not None:
-                tr["stats"] = _smooth(stats, tr["stats"])
-                want, strength = (tr["body"], 1.0) if color == fs.BODY else (src.stats, color)
-                result = fs._color_transfer(result, tr["kps_s"], want, strength, tr["stats"])
-    return result.clip(0, 255).astype(np.uint8).tobytes()
+    groups: dict[int, list] = {}
+    for tr in tracks:
+        groups.setdefault(id(tr.get("src", src)), []).append(tr)
+    frame = np.asarray(img)
+    cur = img
+    for active in groups.values():
+        source = active[0].get("src", src)
+        result, _ = swapper.swap_image(source, cur, [(None, tr["kps_s"], 1.0) for tr in active], enhance, 0,
+                                       redetect=False, remove_glasses=remove_glasses)
+        if color == fs.BODY or color > 0:
+            for tr in active:
+                if color == fs.BODY:
+                    tr["body"] = _smooth(fs._skin_stats(frame, tr["kps_s"]), tr["body"])
+                stats = fs._skin_stats(result, tr["kps_s"])
+                if stats is not None:
+                    tr["stats"] = _smooth(stats, tr["stats"])
+                    want, strength = (tr["body"], 1.0) if color == fs.BODY else (source.stats, color)
+                    result = fs._color_transfer(result, tr["kps_s"], want, strength, tr["stats"])
+        result = result.clip(0, 255).astype(np.uint8)
+        cur = Image.fromarray(result)
+    return result.tobytes()
+
+
+# ---------- כמה אנשים, כל אחד עם פנים משלו: תצוגה מקדימה ----------
+
+def preview_pairs(swapper: fs.FaceSwapper, sources: list, persons: list, sc: dict, in_path: Path,
+                  mode: str = "fast", enhance: str | None = None, color: float = 0.6) -> tuple[bytes, float]:
+    """תצוגה מקדימה כשכל אדם מקבל פנים אחרות: פריים שבו כולם מופיעים יחד (אם יש),
+    ואחרת - כל אחד בפריים שלו, זה ליד זה. מחזיר (JPEG, כמה שניות לקח פריים אחד)."""
+    import time
+    from io import BytesIO
+
+    enhance = enhance if MODES[mode]["enhance"] else None
+    remove_glasses = sc["remove_glasses"]
+    together = sorted(set.intersection(*(set(p["seconds"]) for p in persons)))
+    img = _frame_at(in_path, together[0], sc["size"]) if together else None
+    tracks: list = []
+    if img is not None:
+        others = [p["emb"] for p in sc["people"] if not any(p is c for c in persons)]
+        _follow_people(swapper, img, swapper.detect(np.asarray(img)), tracks, persons, others, sources)
+    started = time.monotonic()
+    if len(tracks) == len(persons):  # כולם נמצאו באותו פריים
+        out_img = Image.frombytes("RGB", img.size,
+                                  _swap_tracked(swapper, None, img, tracks, enhance, color, remove_glasses))
+        took = time.monotonic() - started
+    else:  # לא מופיעים יחד - כל אחד בפריים שלו
+        parts = []
+        for source, person in zip(sources, persons):
+            result, _ = swapper.swap_image(source, person["img"], [person["face"]], enhance, color,
+                                           redetect=False, remove_glasses=remove_glasses)
+            parts.append(Image.fromarray(result.clip(0, 255).astype(np.uint8)))
+        took = time.monotonic() - started
+        height = min(480, *(im.height for im in parts))
+        parts = [im.resize((max(1, im.width * height // im.height), height)) for im in parts]
+        out_img = Image.new("RGB", (sum(im.width for im in parts) + 8 * (len(parts) - 1), height), (40, 40, 40))
+        x = 0
+        for im in parts:
+            out_img.paste(im, (x, 0))
+            x += im.width + 8
+    out = BytesIO()
+    out_img.save(out, "JPEG", quality=92)
+    return out.getvalue(), took
+
+
+def _frame_at(in_path: Path, second: int, size: tuple[int, int]) -> Image.Image | None:
+    """פריים אחד מהסרטון, באותו גודל כמו בסריקה (הסריקה לוקחת פריים אחד לשנייה)."""
+    w, h = size
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(in_path), "-vf", f"fps=1,select=eq(n\\,{second}),scale={w}:{h}",
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True).stdout
+    if len(raw) < w * h * 3:
+        return None
+    return Image.frombytes("RGB", (w, h), raw[:w * h * 3])
