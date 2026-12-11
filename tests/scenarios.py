@@ -621,6 +621,76 @@ async def two_faces_video(h: Harness, env: Env) -> None:
     await _left(h, before)
 
 
+async def cut_swap(h: Harness, env: Env) -> None:
+    """✂️🎭 חיתוך + החלפת פנים: פרצוף אחד מסרטון ב'טלפון', ו-2 פרצופים מסרטון בטלגרם."""
+    import os
+    import subprocess
+    before = temp_dirs()
+    old_env, old_tz = os.environ.get("BOT_MEDIA_ROOT"), os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    phone = env.work / "phone_cs"
+    mixed = _mixed_video(env)
+    try:
+        cam = phone / "DCIM" / "Camera"
+        cam.mkdir(parents=True, exist_ok=True)
+        long = cam / "long.mp4"  # 2 דקות, בשביל בדיקת המגבלה
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=5:duration=120",
+                        "-pix_fmt", "yuv420p", str(long)], check=True)
+        os.utime(long, (1_700_000_100, 1_700_000_100))
+        shutil_copy = cam / "people.mp4"
+        shutil_copy.write_bytes(mixed.read_bytes())
+        os.utime(shutil_copy, (1_700_000_200, 1_700_000_200))
+        os.environ["BOT_MEDIA_ROOT"] = str(phone)
+
+        h.section("start from the menu");    await h.press("grp:swap"); await h.press("go:cutswap")
+        h.section("text / photo / video before choosing"); await h.say("hi"); await h.photo(env.p[0]); await h.video(mixed)
+        h.section("one face");               await h.press("cs:one")
+        h.section("stale mode button");      await h.press("cs:two")
+        h.section("video before the face");  await h.video(mixed)
+        h.section("photo without a face");   await h.photo(env.p[0])
+        h.section("face -> pick a video");   await h.photo(env.photo("source.jpg"))
+        h.state()
+        h.section("list the phone's videos"); await h.press("edit:list", "photo")
+        h.section("pick the long video");    await h.press("edit:f:2", "photo")
+        h.section("more than a minute together -> not allowed"); await h.say("0-0:40, 1:00-1:30")
+        h.section("cancel");                 await h.press("cancel")
+        await _left(h, before)
+
+        h.section("again: the video with people -> cut -> pick -> preview -> full video")
+        await h.say("/cutswap"); await h.press("cs:one"); await h.photo(env.photo("source.jpg"))
+        await h.press("edit:list", "photo"); await h.press("edit:f:1", "photo")
+        await h.say("0:01-0:03")
+        h.state()
+        h.section("confirm -> cut and scan"); await h.press("edit:go")
+        h.section("mark 3 -> preview");      await h.press("vpick:3"); await h.press("vpick:done", "photo")
+        h.section("continue -> full video"); await h.press("vjob:go", "photo")
+        saved = sorted(p.name.split("_")[0] for p in (phone / "Movies" / "mybot").glob("*.mp4"))
+        h.state(saved_in_phone=saved)
+        await _left(h, before)
+
+        h.section("2 faces, video sent in Telegram, two segments")
+        await h.press("go:cutswap"); await h.press("cs:two")
+        await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+        await h.video(mixed); await h.say("0:01-0:02, 0:02-0:03"); await h.press("edit:go")
+        await h.press("vt2:1"); await h.press("vt2:done"); await h.press("vt2:2"); await h.press("vt2:done", "photo")
+        await h.press("vjob:no", "photo")
+        await _left(h, before)
+
+        h.section("2 faces, but the part cut has one person")
+        await h.press("go:cutswap"); await h.press("cs:two")
+        await h.photo(env.photo("source.jpg")); await h.photo(env.photo("target.jpg"))
+        await h.video(mixed); await h.say("0-0:01"); await h.press("edit:go")
+        await _left(h, before)
+    finally:
+        for key, value in (("BOT_MEDIA_ROOT", old_env), ("TZ", old_tz)):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        time.tzset()
+
+
 async def body_color(h: Harness, env: Env) -> None:
     """מצב צבע 'כמו הגוף': בתמונה, בתמונה קבוצתית, בסרטון ובסרטון עם פנים שנבחרו."""
     before = temp_dirs()
@@ -691,4 +761,4 @@ async def anime_flow(h: Harness, env: Env) -> None:
 
 
 BASIC = [menus, access, story_plain, chat_plain, chat_limit, translate_checks, video_edit, style_3d, char_flow, startup]
-LOCAL = [photo_swap, two_faces, video_swap, two_faces_video, body_color, story_face, chat_face, char_local, anime_flow]
+LOCAL = [photo_swap, two_faces, video_swap, two_faces_video, cut_swap, body_color, story_face, chat_face, char_local, anime_flow]

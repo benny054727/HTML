@@ -1,5 +1,5 @@
-  (commands: 15 for all)
-  (commands: 16 for chat 111)
+  (commands: 16 for all)
+  (commands: 17 for chat 111)
 # startup removes leftover temp dirs: True
 # shutdown stops running work
 #   stop signal sent: True

@@ -1,4 +1,4 @@
-  (commands: 15 for all)
+  (commands: 16 for all)
 # startup with no owner: claim code is 6 digits = True
 # stranger before owner set
 [222] MSG 🔒 הבוט עוד לא הוגדר. / הבעלים צריך לשלוח לבוט את קוד ההגדרה שמופיע ב-Termux (/claim ...).
@@ -17,7 +17,7 @@
 [111] MSG ❌ קוד שגוי. הקוד מופיע במסך של Termux.
 # ok
 # owner claims with new code
-  (commands: 16 for chat 111)
+  (commands: 17 for chat 111)
 [111] MSG 👑 מעולה! אתה הבעלים של הבוט. /  / • רק אתה ומי שתאשר יכולים להשתמש בו. / • כשמישהו אחר יכתוב לבוט, תקבל בקשה עם כפתורי אישור/דחייה. / • ניהול משתמשים: /users
 [111] MSG 🏠 מה תרצה לעשות? || 🔄 החלפת פנים<grp:swap> | 🎨 יצירה וסגנון<grp:create> | 📖 סיפורים<grp:stories> | ⚙️ הגדרות<grp:settings> | ❓ עזרה<help>
 # ok
@@ -72,5 +72,5 @@
 [111] MSG 🔔 בקשת גישה חדשה: / Friend / ID: 333 || ✅ אשר<acc:ok:333> | ❌ דחה<acc:no:333>
 #   final access.json: {'owner': 111, 'allowed': {'111': 'Owner'}, 'blocked': {}}
 # after restart: owner=111, no new code=True
-  (commands: 15 for all)
-  (commands: 16 for chat 111)
+  (commands: 16 for all)
+  (commands: 17 for chat 111)

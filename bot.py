@@ -48,8 +48,9 @@ from flow_story import (
     story_pick_button, story_start,
 )
 from flow_swap import (
-    TWO_STEPS, on_pick, on_two_pick, on_video_job_button, on_video_pick, on_vt_pick, _photo_swap,
-    start_two, start_vtwo, two_photo, video_received, vtwo_source,
+    CS_MODE_KB, CS_STEPS, TWO_STEPS, cs_source, on_cs_button, on_pick, on_two_pick, on_video_job_button,
+    on_video_pick, on_vt_pick, _photo_swap, start_cutswap, start_two, start_vtwo, two_photo, video_received,
+    vtwo_source,
 )
 
 logging.basicConfig(
@@ -84,7 +85,8 @@ def group_menu(context, name: str) -> tuple[str, InlineKeyboardMarkup]:
     if name == "swap":
         text = "🔄 החלפת פנים - במה?"
         rows = [[btn("📸 החלפה בתמונה", "go:photo"), btn("🎬 החלפה בסרטון", "go:video")],
-                [btn("👫 2 פרצופים בתמונה", "go:two"), btn("👫 2 פרצופים בסרטון", "go:vtwo")]]
+                [btn("👫 2 פרצופים בתמונה", "go:two"), btn("👫 2 פרצופים בסרטון", "go:vtwo")],
+                [btn("✂️🎭 חיתוך + החלפת פנים", "go:cutswap")]]
     elif name == "create":
         text = "🎨 יצירה וסגנון - מה לעשות?"
         rows = [[btn("👤 דמות AI", "go:char"), btn("🌸 הפוך לאנימה", "go:anime")],
@@ -170,6 +172,11 @@ HELP_TEXT = (
     "2. בוחרים סרטון מהטלפון (גם ארוך), או שולחים סרטון עד 20MB\n"
     "3. כותבים קטעים, למשל: 0:00-0:10, 9:50-10:10, 19:30-20:00\n"
     "4. מקבלים סרטון אחד מחובר. הוא נשמר גם בטלפון (Movies/mybot)\n\n"
+    "✂️🎭 חיתוך + החלפת פנים:\n"
+    "1. 🔄 החלפת פנים ← 'חיתוך + החלפת פנים', ובוחרים פרצוף אחד או 2 פרצופים\n"
+    "2. שולחים תמונת פנים (או 2), ובוחרים סרטון מהטלפון (גם ארוך) או שולחים עד 20MB\n"
+    "3. כותבים קטעים (עד דקה ביחד), ומסמנים את מי להחליף\n"
+    "4. מקבלים תצוגה מקדימה, ואז את הסרטון. הוא נשמר גם בטלפון (Movies/mybot)\n\n"
     "🎬 החלפה בסרטון:\n"
     "1. 🔄 החלפת פנים ← 'החלפה בסרטון'\n"
     "2. שולחים תמונה מקורית\n"
@@ -180,7 +187,7 @@ HELP_TEXT = (
     "אפשר לעצור עיבוד באמצע עם '⛔ עצור עיבוד'.\n\n"
     "🙂 הבוט זוכר את התמונה המקורית האחרונה - אפשר להשתמש בה שוב בלחיצה.\n\n"
     "⚙️ ההגדרות (חידוד, צבע עור, מצב סרטון, איכות) נשמרות עד שמשנים אותן.\n\n"
-    "פקודות: /swap /swap2 /swapvideo /swapvideo2 /edit /char /enhance /color /videomode /cancel\n\n"
+    "פקודות: /swap /swap2 /swapvideo /swapvideo2 /edit /cutswap /char /enhance /color /videomode /cancel\n\n"
     f"{CONSENT}"
 )
 
@@ -382,6 +389,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text != HOME_TEXT and context.user_data.get("step") in ("edit_segments", "edit_confirm"):
         await on_edit_text(update, context, text)
         return
+    if text != HOME_TEXT and context.user_data.get("step") == "cs_mode":
+        await update.message.reply_text("✂️🎭 קודם בחר כמה פרצופים להחליף:", reply_markup=CS_MODE_KB)
+        return
     if text != HOME_TEXT and context.user_data.get("step") == "edit_pick":
         await update.message.reply_text("🎬 קודם בחר סרטון מהטלפון, או שלח סרטון כאן:", reply_markup=EDIT_PICK_KB)
         return
@@ -555,6 +565,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await on_edit_button(update, context, data[5:])
         return
 
+    if data.startswith("cs:"):
+        await on_cs_button(update, context, data[3:])
+        return
+
     if data.startswith("vt2:"):
         await on_vt_pick(update, context, data[4:])
         return
@@ -637,6 +651,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await start_two(update, context)
     elif data == "go:edit":
         await start_edit(update, context)
+    elif data == "go:cutswap":
+        await start_cutswap(update, context)
     elif data == "go:vtwo":
         await start_vtwo(update, context)
     elif data.startswith("go:"):
@@ -703,6 +719,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if step in ("vt_src1", "vt_src2"):
         await vtwo_source(update, context)
+        return
+
+    if step in ("cs_src1", "cs_src2"):
+        await cs_source(update, context)
+        return
+
+    if step == "cs_mode":
+        await msg.reply_text("✂️🎭 קודם בחר כמה פרצופים להחליף:", reply_markup=CS_MODE_KB)
         return
 
     if step == "charprompt":
@@ -807,6 +831,10 @@ async def on_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if context.user_data.get("step") in ("vlen", "vt_len"):
         await msg.reply_text("⏱️ קודם בחר כמה מהסרטון להחליף:", reply_markup=VIDEO_LENGTH_KB)
         return
+    if context.user_data.get("step") in CS_STEPS:
+        await msg.reply_text("✂️🎭 קודם צריך לבחור כמה פרצופים ולשלוח תמונת פנים, ורק אחר כך את הסרטון.",
+                             reply_markup=CANCEL_KB)
+        return
     if context.user_data.get("step") in ("vt_src1", "vt_src2"):
         await msg.reply_text("👫 קודם צריך לשלוח תמונות של הפנים, ורק אחר כך את הסרטון.", reply_markup=CANCEL_KB)
         return
@@ -832,6 +860,7 @@ COMMANDS = [
     BotCommand("swapvideo2", "2 פרצופים שונים בסרטון"),
     BotCommand("char", "דמות AI - אדם שלא קיים"),
     BotCommand("edit", "עריכת סרטון: חיתוך וחיבור קטעים"),
+    BotCommand("cutswap", "חיתוך קטעים + החלפת פנים בפעולה אחת"),
     BotCommand("anime", "הפיכת תמונה/סרטון לאנימה"),
     BotCommand("story", "סיפור בסרטון מכמה תמונות"),
     BotCommand("enhance", "בחירת חידוד פנים"),
@@ -911,6 +940,7 @@ def main() -> None:
     app.add_handler(CommandHandler("swapvideo2", start_vtwo))
     app.add_handler(CommandHandler("char", start_char))
     app.add_handler(CommandHandler("edit", start_edit))
+    app.add_handler(CommandHandler("cutswap", start_cutswap))
     app.add_handler(CommandHandler("anime", show_anime_styles))
     app.add_handler(CommandHandler("story", story_start))
     app.add_handler(CommandHandler("cancel", cancel_cmd))

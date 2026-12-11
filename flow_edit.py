@@ -21,6 +21,8 @@ EDIT_STEPS = ("edit_pick", "edit_segments", "edit_confirm")
 PICK_KB = InlineKeyboardMarkup([[btn("📂 בחר סרטון מהטלפון", "edit:list")], [btn("❌ ביטול", "cancel")]])
 CONFIRM_KB = InlineKeyboardMarkup([[btn("✅ צור את הסרטון", "edit:go"), btn("✏️ שנה קטעים", "edit:redo")],
                                    [btn("❌ ביטול", "cancel")]])
+SWAP_CONFIRM_KB = InlineKeyboardMarkup([[btn("✅ חתוך וחפש פנים", "edit:go"), btn("✏️ שנה קטעים", "edit:redo")],
+                                        [btn("❌ ביטול", "cancel")]])
 
 STORAGE_HELP = (
     "📂 לבוט עוד אין גישה לגלריה של הטלפון.\n\n"
@@ -31,12 +33,14 @@ STORAGE_HELP = (
 )
 
 
-def _segments_text(duration: float) -> str:
+def _segments_text(duration: float, swap: bool = False) -> str:
     import editor
+    from flow_swap import CS_MAX
     return (f"🎬 אורך הסרטון: {editor.fmt(duration)}\n\n"
             "✍️ כתוב את הקטעים שתרצה, התחלה-סוף, מופרדים בפסיק (או קטע בכל שורה). למשל:\n"
             "0:00-0:10, 9:50-10:10, 19:30-20:00\n\n"
-            "הקטעים יחוברו לפי הסדר שכתבת.")
+            "הקטעים יחוברו לפי הסדר שכתבת."
+            + (f"\n⏱️ בהחלפת פנים: עד {editor.fmt(CS_MAX)} ביחד." if swap else ""))
 
 
 def _drop_workdir(context) -> None:
@@ -77,7 +81,8 @@ async def on_edit_button(update: Update, context: ContextTypes.DEFAULT_TYPE, act
     elif action == "redo" and step == "edit_confirm":
         await query.answer()
         ud["step"] = "edit_segments"
-        await update.effective_chat.send_message(_segments_text(ud["edit_dur"]), reply_markup=CANCEL_KB)
+        await update.effective_chat.send_message(_segments_text(ud["edit_dur"], bool(ud.get("swap_sources"))),
+                                                reply_markup=CANCEL_KB)
     elif action == "go" and step == "edit_confirm":
         await query.answer()
         try:
@@ -85,8 +90,13 @@ async def on_edit_button(update: Update, context: ContextTypes.DEFAULT_TYPE, act
         except BadRequest:
             pass
         job = {k: ud[k] for k in ("edit_src", "edit_info", "edit_segments")}
+        sources = ud.get("swap_sources")
         ud.clear()
-        await _run(update, context, job)
+        if sources:  # ✂️🎭 חיתוך + החלפת פנים
+            from flow_swap import cut_and_scan
+            await cut_and_scan(update, context, dict(job, swap_sources=sources))
+        else:
+            await _run(update, context, job)
     else:
         await query.answer("הבחירה הזו כבר לא בתוקף")
 
@@ -161,7 +171,7 @@ async def _use_video(update: Update, context: ContextTypes.DEFAULT_TYPE, path: P
         return
     ud.update(step="edit_segments", edit_src=str(path), edit_info=info, edit_dur=info["duration"])
     ud.pop("edit_files", None)
-    await chat.send_message(_segments_text(info["duration"]), reply_markup=CANCEL_KB)
+    await chat.send_message(_segments_text(info["duration"], bool(ud.get("swap_sources"))), reply_markup=CANCEL_KB)
 
 
 async def on_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
@@ -173,11 +183,21 @@ async def on_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text:
     except editor.BadSegments as e:
         await update.message.reply_text(f"😕 {e}\n\nנסה שוב, למשל: 0:00-0:10, 9:50-10:10", reply_markup=CANCEL_KB)
         return
+    swap = bool(ud.get("swap_sources"))
+    if swap:
+        from flow_swap import CS_MAX
+        if editor.total(segments) > CS_MAX + 0.5:
+            await update.message.reply_text(
+                f"😕 סך כל הקטעים {editor.fmt(editor.total(segments))}, ובהחלפת פנים אפשר עד "
+                f"{editor.fmt(CS_MAX)} ביחד (אחרת זה לוקח יותר מדי זמן בטלפון).\n\nכתוב קטעים קצרים יותר:",
+                reply_markup=CANCEL_KB)
+            return
     ud.update(step="edit_confirm", edit_segments=segments)
     lines = [f"{i}. {editor.fmt(s)}–{editor.fmt(e)} ({editor.fmt(e - s)})" for i, (s, e) in enumerate(segments, 1)]
     await update.message.reply_text(
         f"✂️ {len(segments)} {'קטע' if len(segments) == 1 else 'קטעים'}:\n" + "\n".join(lines) +
-        f"\n\n⏱️ אורך הסרטון החדש: {editor.fmt(editor.total(segments))}", reply_markup=CONFIRM_KB)
+        f"\n\n⏱️ אורך הסרטון החדש: {editor.fmt(editor.total(segments))}",
+        reply_markup=SWAP_CONFIRM_KB if swap else CONFIRM_KB)
 
 
 async def _run(update: Update, context: ContextTypes.DEFAULT_TYPE, job: dict) -> None:

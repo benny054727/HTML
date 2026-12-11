@@ -364,18 +364,9 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     _drop_video_job(context)
     two = context.user_data.get("step") == "vt_video"
-    job = {
-        "source": context.user_data["src1" if two else "source"],
-        "mode": _video_mode(context),
-        "enhance": None if _enhance(context) == "off" else _enhance(context),
-        "color": _color_arg(context),
-        "glasses": _glasses(context),
-        "seconds": context.user_data.get("seconds", video.MAX_SECONDS),
-        "workdir": Path(tempfile.mkdtemp(prefix="swapvideo_")),
-    }
-    job["in_path"] = job["workdir"] / "in.mp4"
-    if two:
-        job.update(two=True, sources=[context.user_data["src1"], context.user_data["src2"]], first=None)
+    ud = context.user_data
+    job = _new_job(context, [ud["src1"], ud["src2"]] if two else [ud["source"]],
+                   ud.get("seconds", video.MAX_SECONDS))
     context.user_data.clear()
     cancel = threading.Event()
     context.chat_data["video_cancel"] = cancel  # כדי ש'עצור' יעבוד גם בזמן התצוגה המקדימה
@@ -390,53 +381,74 @@ async def video_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         async with _swap_lock:
             if cancel.is_set():
                 raise _Stopped()
-            await status.edit_text("🔍 עובר על כל הסרטון ומחפש פנים...", reply_markup=STOP_KB)
-            swapper = await asyncio.to_thread(_load_swapper)
-            sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"],
-                                         job["seconds"])
-            job["scan"], job["remove_glasses"] = sc, sc["remove_glasses"]
-            if two:  # 2 פרצופים: שואלים על מי לשים כל אחת
-                count = len(sc["people"])
-                if count < 2:
-                    await status.edit_text(
-                        f"😕 מצאתי בסרטון {'רק אדם אחד' if count else 'אף פנים'}. "
-                        "צריך סרטון עם לפחות 2 אנשים.", reply_markup=after_result_kb("vtwo"))
-                    return
-                numbered = await asyncio.to_thread(video.numbered, sc)
-                context.chat_data["video_job"] = job
-                keep = True
-                await status.delete()
-                await msg.reply_photo(numbered, caption=(f"👥 מצאתי בסרטון {count} אנשים (בדקתי את כל הסרטון).\n\n"
-                                                         f"1️⃣ על מי לשים את פנים 1?\n{MULTI_HINT}"),
-                                      reply_markup=_sel_kb(count, [], "vt2"))
-                return
-            if len(sc["people"]) > 1:  # כמה אנשים לאורך הסרטון - קודם בוחרים את מי להחליף
-                numbered = await asyncio.to_thread(video.numbered, sc)
-                context.chat_data["video_job"] = job
-                keep = True
-                await status.delete()
-                await msg.reply_photo(numbered, caption=(f"👥 מצאתי בסרטון {len(sc['people'])} אנשים "
-                                                         "(בדקתי את כל הסרטון).\n"
-                                                         "את מי להחליף? הוא יוחלף לאורך כל הסרטון.\n"
-                                                         f"{MULTI_HINT}"),
-                                      reply_markup=_sel_kb(len(sc["people"]), [], "vpick", all_button=True))
-                return
-            await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
-            preview_jpg, sec_per_frame = await _make_preview(swapper, job)
-        if cancel.is_set():
-            raise _Stopped()
-        context.chat_data["video_job"] = job
-        keep = True
-        await status.delete()
-        await _send_preview(update.effective_chat, job, preview_jpg, sec_per_frame)
+            keep = await _scan_and_ask(update.effective_chat, context, job, status, cancel)
     except Exception as e:
-        await _video_error(status, e, "vtwo" if two else "video")
+        await _video_error(status, e, _kind(job))
     finally:
         _active_cancels.discard(cancel)
         if context.chat_data.get("video_cancel") is cancel:
             context.chat_data.pop("video_cancel", None)
         if not keep:
             shutil.rmtree(job["workdir"], ignore_errors=True)
+
+
+def _new_job(context, sources: list, seconds: int) -> dict:
+    """עבודת סרטון חדשה: פנים אחת (sources=[s]) או 2 פרצופים (sources=[s1, s2])."""
+    job = {
+        "source": sources[0],
+        "mode": _video_mode(context),
+        "enhance": None if _enhance(context) == "off" else _enhance(context),
+        "color": _color_arg(context),
+        "glasses": _glasses(context),
+        "seconds": seconds,
+        "workdir": Path(tempfile.mkdtemp(prefix="swapvideo_")),
+    }
+    job["in_path"] = job["workdir"] / "in.mp4"
+    if len(sources) == 2:
+        job.update(two=True, sources=list(sources), first=None)
+    return job
+
+
+async def _scan_and_ask(chat, context, job: dict, status, cancel) -> bool:
+    """(בתוך _swap_lock) סורק את כל הסרטון, ואז שואל את מי להחליף או שולח תצוגה מקדימה.
+    מחזיר True אם העבודה נשמרה ומחכה ללחיצה."""
+    import video
+    await status.edit_text("🔍 עובר על כל הסרטון ומחפש פנים...", reply_markup=STOP_KB)
+    swapper = await asyncio.to_thread(_load_swapper)
+    sc = await asyncio.to_thread(video.scan, swapper, job["in_path"], job["mode"], job["glasses"], job["seconds"])
+    job["scan"], job["remove_glasses"] = sc, sc["remove_glasses"]
+    count = len(sc["people"])
+    if job.get("two"):  # 2 פרצופים: שואלים על מי לשים כל אחת
+        if count < 2:
+            await status.edit_text(
+                f"😕 מצאתי בסרטון {'רק אדם אחד' if count else 'אף פנים'}. "
+                "צריך סרטון עם לפחות 2 אנשים.", reply_markup=after_result_kb(_kind(job)))
+            return False
+        numbered = await asyncio.to_thread(video.numbered, sc)
+        context.chat_data["video_job"] = job
+        await status.delete()
+        await chat.send_photo(numbered, caption=(f"👥 מצאתי בסרטון {count} אנשים (בדקתי את כל הסרטון).\n\n"
+                                                 f"1️⃣ על מי לשים את פנים 1?\n{MULTI_HINT}"),
+                              reply_markup=_sel_kb(count, [], "vt2"))
+        return True
+    if count > 1:  # כמה אנשים לאורך הסרטון - קודם בוחרים את מי להחליף
+        numbered = await asyncio.to_thread(video.numbered, sc)
+        context.chat_data["video_job"] = job
+        await status.delete()
+        await chat.send_photo(numbered, caption=(f"👥 מצאתי בסרטון {count} אנשים "
+                                                 "(בדקתי את כל הסרטון).\n"
+                                                 "את מי להחליף? הוא יוחלף לאורך כל הסרטון.\n"
+                                                 f"{MULTI_HINT}"),
+                              reply_markup=_sel_kb(count, [], "vpick", all_button=True))
+        return True
+    await status.edit_text("🔍 מכין תצוגה מקדימה...", reply_markup=STOP_KB)
+    preview_jpg, sec_per_frame = await _make_preview(swapper, job)
+    if cancel.is_set():
+        raise _Stopped()
+    context.chat_data["video_job"] = job
+    await status.delete()
+    await _send_preview(chat, job, preview_jpg, sec_per_frame)
+    return True
 
 
 async def _make_preview(swapper, job: dict) -> tuple[bytes, float]:
@@ -593,18 +605,32 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
                     f.cancel()
                 raise
             await _flush(pending)
+            where = ""
+            if job.get("save"):  # חיתוך + החלפה: שומרים את התוצאה גם בטלפון (בתוך התור - שלא יהיו שני שמות זהים)
+                import editor
+                if editor.storage_ready():
+                    saved = editor.out_path("cutswap")
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(shutil.copyfile, out_path, saved)
+                    await asyncio.to_thread(editor.media_scan, saved)
+                    where = f"\n💾 נשמר בטלפון: Movies/mybot/{saved.name}"
         took = (time.monotonic() - started) / 60
         if out_path.stat().st_size > TG_UPLOAD_LIMIT:
+            if where:
+                await status.edit_text("✅ הסרטון מוכן, אבל הוא גדול מ-50MB ולכן טלגרם לא מאפשר לבוט לשלוח אותו."
+                                       + where, reply_markup=after_result_kb(_kind(job)))
+                return
             await status.edit_text("😕 הסרטון שיצא גדול מ-50MB, וטלגרם לא מאפשר לבוט לשלוח אותו. נסה סרטון קצר יותר.",
                                    reply_markup=after_result_kb(_kind(job)))
             return
         await status.edit_text("📤 שולח...")
         await chat.send_action("upload_video")
         caption = f"✅ הנה! ({info['frames']} פריימים, {took:.1f} דק')"
-        if info["trimmed"]:
+        if info["trimmed"] and not job.get("save"):
             caption += f"\n✂️ הסרטון נחתך ל-{job['seconds']} השניות הראשונות."
         if info["swapped"] < info["frames"]:
             caption += f"\nℹ️ ב-{info['frames'] - info['swapped']} פריימים לא זוהו פנים, והם נשארו כמו שהם."
+        caption += where
         with out_path.open("rb") as f:
             await chat.send_video(f, caption=caption, supports_streaming=True,
                                   read_timeout=300, write_timeout=300, reply_markup=after_result_kb(_kind(job)))
@@ -619,7 +645,7 @@ async def process_video(update: Update, context: ContextTypes.DEFAULT_TYPE, job:
 
 
 def _kind(job: dict) -> str:
-    return "vtwo" if job.get("two") else "video"
+    return job.get("kind") or ("vtwo" if job.get("two") else "video")
 
 
 async def _video_error(status, e: Exception, kind: str = "video") -> None:
@@ -643,3 +669,118 @@ async def _video_error(status, e: Exception, kind: str = "video") -> None:
         log.exception("החלפת פנים בסרטון נכשלה", exc_info=e)
         await status.edit_text("❌ משהו השתבש בעיבוד הסרטון. נסה שוב.",
                                reply_markup=after_result_kb(kind))
+
+
+# ---------- ✂️🎭 חיתוך + החלפת פנים ----------
+
+CS_STEPS = ("cs_mode", "cs_src1", "cs_src2")
+CS_MAX = 60  # סך כל הקטעים, בשניות (כמו האורך הכי ארוך בהחלפה בסרטון)
+CS_MODE_KB = InlineKeyboardMarkup([[btn("👤 פרצוף אחד", "cs:one"), btn("👫 2 פרצופים", "cs:two")],
+                                   [btn("❌ ביטול", "cancel")]])
+
+
+async def start_cutswap(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from flow_edit import _drop_workdir
+    _drop_video_job(context)
+    _drop_workdir(context)
+    context.user_data.clear()
+    context.user_data["step"] = "cs_mode"
+    await update.effective_chat.send_message(
+        "✂️🎭 חיתוך + החלפת פנים\n\n"
+        "בוחרים סרטון (גם ארוך, מהטלפון), כותבים אילו קטעים לקחת ממנו, והבוט חותך, מחבר ומחליף פנים - "
+        f"בפעולה אחת. (עד {CS_MAX} שניות ביחד)\n\n"
+        "כמה פרצופים להחליף?", reply_markup=CS_MODE_KB)
+
+
+async def on_cs_button(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str) -> None:
+    query, ud = update.callback_query, context.user_data
+    if ud.get("step") != "cs_mode" or action not in ("one", "two"):
+        await query.answer("הבחירה הזו כבר לא בתוקף")
+        return
+    await query.answer()
+    two = action == "two"
+    ud.update(step="cs_src1", cs_two=two)
+    await query.edit_message_text(f"✂️🎭 חיתוך + החלפת פנים - {'👫 2 פרצופים' if two else '👤 פרצוף אחד'}")
+    await update.effective_chat.send_message(
+        ("1️⃣ שלח את תמונת פנים 1." if two else "1️⃣ שלח תמונה של הפנים החדשות (פנים ברורות, מלפנים).")
+        + f"\n\n{CONSENT}", reply_markup=CANCEL_KB)
+
+
+async def cs_source(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """תמונת הפנים (או פנים 1 / פנים 2) -> בחירת סרטון."""
+    from flow_edit import PICK_KB
+    ud, chat = context.user_data, update.effective_chat
+    step = ud.get("step")
+    image = await _download(update)
+    async with _swap_lock:
+        swapper = await asyncio.to_thread(_load_swapper)
+        ok = await asyncio.to_thread(swapper.has_face, image)
+    if ud.get("step") != step:  # בוטל בזמן הבדיקה
+        return
+    two = ud.get("cs_two")
+    n = 1 if step == "cs_src1" else 2
+    if not ok:
+        await chat.send_message("😕 לא מצאתי פנים בתמונה הזאת. שלח תמונה אחרת" + (f" של פנים {n}." if two else "."),
+                                reply_markup=CANCEL_KB)
+        return
+    ud[f"src{n}"] = image
+    if two and n == 1:
+        ud["step"] = "cs_src2"
+        await chat.send_message("✅ פנים 1 התקבלו.\n\n2️⃣ עכשיו שלח את תמונת פנים 2.", reply_markup=CANCEL_KB)
+        return
+    ud["swap_sources"] = [ud.pop("src1"), ud.pop("src2")] if two else [ud.pop("src1")]
+    ud["step"] = "edit_pick"
+    await chat.send_message(f"✅ {'פנים 2 התקבלו' if two else 'הפנים התקבלו'}.\n\n"
+                            f"{'3️⃣' if two else '2️⃣'} בחר סרטון מהטלפון, או שלח כאן סרטון (עד 20MB).",
+                            reply_markup=PICK_KB)
+
+
+async def cut_and_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, ej: dict) -> None:
+    """חותך את הקטעים לסרטון קצר, ומשם ממשיכים כמו בהחלפה בסרטון (סריקה, בחירה, תצוגה מקדימה)."""
+    import math
+    import editor
+    from flow_edit import _drop_workdir
+    chat = update.effective_chat
+    segments = ej["edit_segments"]
+    job = _new_job(context, ej["swap_sources"], math.ceil(editor.total(segments)) + 1)
+    job.update(kind="cutswap", save=True)
+    cancel = threading.Event()
+    context.chat_data["video_cancel"] = cancel
+    _active_cancels.add(cancel)
+    status = await chat.send_message("✂️ חותך ומחבר את הקטעים...", reply_markup=STOP_KB)
+    keep = False
+    try:
+        if _swap_lock.locked():
+            await status.edit_text("⏳ ממתין שעבודה קודמת תסתיים...", reply_markup=STOP_KB)
+        async with _swap_lock:
+            if cancel.is_set():
+                raise _Stopped()
+            loop = asyncio.get_running_loop()
+            last, pending = [0.0], []
+
+            def progress(done: float, want: float) -> None:
+                now = time.monotonic()
+                if cancel.is_set() or now - last[0] < 5 or not done:
+                    return
+                last[0] = now
+                text = f"✂️ חותך ומחבר את הקטעים... {min(99, int(done * 100 / want))}%"
+                pending.append(asyncio.run_coroutine_threadsafe(status.edit_text(text, reply_markup=STOP_KB), loop))
+
+            try:
+                await asyncio.to_thread(editor.cut, Path(ej["edit_src"]), segments, job["in_path"],
+                                        ej["edit_info"], progress, cancel)
+            finally:
+                await asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
+            _drop_workdir(context)  # הסרטון שהורד מטלגרם כבר לא נחוץ
+            if cancel.is_set():
+                raise _Stopped()
+            keep = await _scan_and_ask(chat, context, job, status, cancel)
+    except Exception as e:
+        await _video_error(status, e, "cutswap")
+    finally:
+        _active_cancels.discard(cancel)
+        if context.chat_data.get("video_cancel") is cancel:
+            context.chat_data.pop("video_cancel", None)
+        _drop_workdir(context)
+        if not keep:
+            shutil.rmtree(job["workdir"], ignore_errors=True)

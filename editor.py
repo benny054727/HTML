@@ -235,10 +235,10 @@ def cut(in_path: Path, segments: list[tuple[float, float]], out_path: Path, info
             proc.wait()
 
 
-def out_path() -> Path:
+def out_path(prefix: str = "edit") -> Path:
     """קובץ חדש ב-Movies/mybot (שני סרטונים באותה שנייה לא דורסים זה את זה)."""
     folder = output_dir()
-    base = time.strftime("edit_%Y%m%d_%H%M%S")
+    base = time.strftime(f"{prefix}_%Y%m%d_%H%M%S")
     path, n = folder / f"{base}.mp4", 1
     while path.exists():
         n += 1
