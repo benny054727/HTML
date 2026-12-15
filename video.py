@@ -186,13 +186,15 @@ def numbered(sc: dict) -> bytes:
     from io import BytesIO
     from PIL import ImageDraw, ImageFont
 
-    people, size, gap = sc["people"], 240, 12
-    cols = len(people) if len(people) <= 4 else (len(people) + 1) // 2
+    # לאורך (מתאים למסך של טלפון): עד 3 בשורה, ומספר גדול בפס מתחת לכל פרצוף - לא מכסה את הפנים
+    people, size, gap, band = sc["people"], 300, 14, 72
+    cols = 1 if len(people) == 1 else 2 if len(people) <= 4 else 3
     rows = (len(people) + cols - 1) // cols
-    sheet = Image.new("RGB", (cols * (size + gap) + gap, rows * (size + gap) + gap), (40, 40, 40))
+    cell_h = size + band
+    sheet = Image.new("RGB", (cols * (size + gap) + gap, rows * (cell_h + gap) + gap), (40, 40, 40))
     d = ImageDraw.Draw(sheet)
     try:
-        font = ImageFont.truetype(str(Path(__file__).parent / "fonts" / "Rubik.ttf"), 40)
+        font = ImageFont.truetype(str(Path(__file__).parent / "fonts" / "Rubik.ttf"), 60)
     except OSError:
         font = ImageFont.load_default()
     for i, p in enumerate(people):
@@ -202,10 +204,10 @@ def numbered(sc: dict) -> bytes:
         half = min(max(b[2] - b[0], b[3] - b[1]) * 0.8, iw / 2, ih / 2)  # קצת שוליים סביב הפנים
         cx, cy = min(max(cx, half), iw - half), min(max(cy, half), ih - half)  # בלי פסים שחורים בקצה
         thumb = p["img"].crop((int(cx - half), int(cy - half), int(cx + half), int(cy + half))).resize((size, size))
-        x, y = gap + (i % cols) * (size + gap), gap + (i // cols) * (size + gap)
+        x, y = gap + (i % cols) * (size + gap), gap + (i // cols) * (cell_h + gap)
         sheet.paste(thumb, (x, y))
-        d.ellipse([x + 6, y + 6, x + 62, y + 62], fill=(255, 215, 0), outline=(0, 0, 0), width=2)
-        d.text((x + 34, y + 34), str(i + 1), font=font, fill=(0, 0, 0), anchor="mm")
+        d.rectangle([x, y + size, x + size - 1, y + cell_h - 1], fill=(255, 215, 0))
+        d.text((x + size // 2, y + size + band // 2), str(i + 1), font=font, fill=(0, 0, 0), anchor="mm")
     buf = BytesIO()
     sheet.save(buf, "JPEG", quality=90)
     return buf.getvalue()
