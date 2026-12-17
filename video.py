@@ -186,15 +186,21 @@ def numbered(sc: dict) -> bytes:
     from io import BytesIO
     from PIL import ImageDraw, ImageFont
 
-    # לאורך (מתאים למסך של טלפון): עד 3 בשורה, ומספר גדול בפס מתחת לכל פרצוף - לא מכסה את הפנים
-    people, size, gap, band = sc["people"], 300, 14, 72
-    cols = 1 if len(people) == 1 else 2 if len(people) <= 4 else 3
-    rows = (len(people) + cols - 1) // cols
-    cell_h = size + band
-    sheet = Image.new("RGB", (cols * (size + gap) + gap, rows * (cell_h + gap) + gap), (40, 40, 40))
+    # קרוב לריבוע (טלגרם מציג כך הכי גדול): פרצופים קטנים, ומספר גדול ומודגש בפס מתחת לכל פרצוף,
+    # עם מסגרת צהובה שמחברת כל פרצוף למספר שלו
+    people, size, gap, band, border = sc["people"], 200, 16, 84, 5
+    n = len(people)
+    cols = 1 if n == 1 else 2 if n <= 4 else 3 if n <= 6 else 4
+    rows = (n + cols - 1) // cols
+    cw, ch = size + 2 * border, size + band + 2 * border
+    sheet = Image.new("RGB", (cols * (cw + gap) + gap, rows * (ch + gap) + gap), (40, 40, 40))
     d = ImageDraw.Draw(sheet)
     try:
-        font = ImageFont.truetype(str(Path(__file__).parent / "fonts" / "Rubik.ttf"), 60)
+        font = ImageFont.truetype(str(Path(__file__).parent / "fonts" / "Rubik.ttf"), 72)
+        try:
+            font.set_variation_by_name("Bold")
+        except Exception:  # גופן בלי משקלים - נשאר רגיל
+            pass
     except OSError:
         font = ImageFont.load_default()
     for i, p in enumerate(people):
@@ -204,10 +210,10 @@ def numbered(sc: dict) -> bytes:
         half = min(max(b[2] - b[0], b[3] - b[1]) * 0.8, iw / 2, ih / 2)  # קצת שוליים סביב הפנים
         cx, cy = min(max(cx, half), iw - half), min(max(cy, half), ih - half)  # בלי פסים שחורים בקצה
         thumb = p["img"].crop((int(cx - half), int(cy - half), int(cx + half), int(cy + half))).resize((size, size))
-        x, y = gap + (i % cols) * (size + gap), gap + (i // cols) * (cell_h + gap)
-        sheet.paste(thumb, (x, y))
-        d.rectangle([x, y + size, x + size - 1, y + cell_h - 1], fill=(255, 215, 0))
-        d.text((x + size // 2, y + size + band // 2), str(i + 1), font=font, fill=(0, 0, 0), anchor="mm")
+        x, y = gap + (i % cols) * (cw + gap), gap + (i // cols) * (ch + gap)
+        d.rectangle([x, y, x + cw - 1, y + ch - 1], fill=(255, 215, 0))
+        sheet.paste(thumb, (x + border, y + border))
+        d.text((x + cw // 2, y + border + size + band // 2), str(i + 1), font=font, fill=(0, 0, 0), anchor="mm")
     buf = BytesIO()
     sheet.save(buf, "JPEG", quality=90)
     return buf.getvalue()
